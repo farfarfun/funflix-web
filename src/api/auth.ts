@@ -90,8 +90,17 @@ export async function logout(): Promise<void> {
   }
 }
 
-// 会话过期后端会回 401——这里跟着清掉本地镜像的登录态，界面不至于显示
-// "已登录"却处处操作失败。
+let onSessionExpired: (() => void) | null = null
+
+/** 注册会话失效（401）时的路由跳转回调，避免 auth.ts 直接反向 import router。 */
+export function setSessionExpiredHandler(fn: () => void): void {
+  onSessionExpired = fn
+}
+
+// 会话过期后端会回 401——这里跟着清掉本地镜像的登录态，并通知路由跳转登录页，
+// 界面不至于留在原地显示满屏报错。
 setUnauthorizedHandler(() => {
+  const wasAuthenticated = currentUser.value !== null
   currentUser.value = null
+  if (wasAuthenticated) onSessionExpired?.()
 })

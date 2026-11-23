@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { request as httpRequest } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { createServer as createAppServer } from './app.js'
 import { createProxyHandler } from './proxy.js'
 
 let frontend
@@ -48,6 +49,32 @@ describe('createProxyHandler', () => {
     const res = await rawRequest(frontendPort, '/api/v1/media')
     expect(res.status).toBe(200)
     expect(JSON.parse(res.body)).toEqual({ path: '/api/v1/media' })
+  })
+
+  it('转发 /docs 与 /openapi.json 并附带 X-Forwarded-* 头', async () => {
+    backend = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          path: req.url,
+          proto: req.headers['x-forwarded-proto'],
+          host: req.headers['x-forwarded-host'],
+        }),
+      )
+    })
+    const backendPort = await listen(backend)
+
+    frontend = createAppServer({ backendBaseUrl: `http://127.0.0.1:${backendPort}` })
+    const frontendPort = await listen(frontend)
+
+    const docs = await rawRequest(frontendPort, '/docs')
+    expect(docs.status).toBe(200)
+    expect(JSON.parse(docs.body).path).toBe('/docs')
+    expect(JSON.parse(docs.body).proto).toBe('http')
+
+    const openapi = await rawRequest(frontendPort, '/openapi.json')
+    expect(openapi.status).toBe(200)
+    expect(JSON.parse(openapi.body).path).toBe('/openapi.json')
   })
 
   it('后端不可达时返回 502，且不会回显连接凭据或查询参数', async () => {

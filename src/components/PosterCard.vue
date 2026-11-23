@@ -1,42 +1,55 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import type { WorkSummary } from '@/api/types'
 import { MEDIA_TYPE_COLOR, MEDIA_TYPE_ICON, MEDIA_TYPE_LABEL } from '@/utils/display'
+import { posterBackdropStyle, posterMonogram } from '@/utils/poster'
 
-defineProps<{ item: WorkSummary }>()
+const props = defineProps<{ item: WorkSummary }>()
 
-// 封面图挂了（链接失效、跨域）就退回图标占位，别留一个破图标在格子里
 const broken = ref(false)
+watch(
+  () => props.item.poster_url,
+  () => {
+    broken.value = false
+  },
+)
+
+const hasPoster = computed(() => Boolean(props.item.poster_url) && !broken.value)
+const backdropStyle = computed(() => posterBackdropStyle(props.item.id, props.item.media_type))
+const monogram = computed(() => posterMonogram(props.item.title))
 </script>
 
 <template>
   <RouterLink :to="{ name: 'media-detail', params: { id: item.id } }" class="poster-card">
-    <div
-      class="poster"
-      :style="{ background: `linear-gradient(155deg, ${MEDIA_TYPE_COLOR[item.media_type]}33, ${MEDIA_TYPE_COLOR[item.media_type]}10)` }"
-    >
+    <div class="poster" :style="hasPoster ? undefined : backdropStyle">
       <img
-        v-if="item.poster_url && !broken"
+        v-if="hasPoster"
         class="poster-img"
-        :src="item.poster_url"
+        :src="item.poster_url!"
         :alt="item.title"
         loading="lazy"
         @error="broken = true"
       />
-      <n-icon v-else :size="40" :color="MEDIA_TYPE_COLOR[item.media_type]">
-        <component :is="MEDIA_TYPE_ICON[item.media_type]" />
-      </n-icon>
+      <!-- 无封面时的排版海报：字标水印 + 类型标识，告别单调的空图标占位 -->
+      <div v-else class="typo-cover" aria-hidden="true">
+        <span class="typo-chip" :style="{ background: `${MEDIA_TYPE_COLOR[item.media_type]}cc` }">
+          <n-icon :size="12"><component :is="MEDIA_TYPE_ICON[item.media_type]" /></n-icon>
+          {{ MEDIA_TYPE_LABEL[item.media_type] }}
+        </span>
+        <span class="typo-monogram">{{ monogram }}</span>
+      </div>
 
-      <div v-if="item.valid_resource_count > 0" class="badge">{{ item.valid_resource_count }} 可用</div>
+      <div v-if="item.valid_resource_count > 0" class="badge">
+        {{ item.valid_resource_count }} 可用
+      </div>
 
       <div class="scrim">
         <div class="scrim-title" :title="item.title">{{ item.title }}</div>
         <div class="scrim-meta">
           <span>{{ MEDIA_TYPE_LABEL[item.media_type] }}</span>
           <span v-if="item.year">· {{ item.year }}</span>
-          <!-- 只有多季才提季数：1 季是电影/单季剧的常态，显示「1 季」纯属噪声 -->
           <span v-if="item.season_count > 1">· {{ item.season_count }} 季</span>
           <span class="scrim-count">· {{ item.resource_count }} 条</span>
         </div>
@@ -61,13 +74,18 @@ const broken = ref(false)
   align-items: center;
   justify-content: center;
   background-color: var(--poster-surface);
-  box-shadow: var(--shadow-sm);
-  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm), var(--rim-highlight);
+  transition:
+    transform 0.2s var(--ease),
+    box-shadow 0.2s var(--ease),
+    border-color 0.2s var(--ease);
 }
 @media (hover: hover) {
   .poster-card:hover .poster {
     transform: translateY(-4px) scale(1.015);
-    box-shadow: var(--shadow-lg);
+    border-color: var(--border-hover);
+    box-shadow: var(--shadow-lg), 0 0 24px var(--accent-soft);
   }
 }
 .poster-img {
@@ -75,27 +93,70 @@ const broken = ref(false)
   height: 100%;
   object-fit: cover;
 }
+.typo-cover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px;
+  overflow: hidden;
+}
+.typo-chip {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+.typo-monogram {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: clamp(28px, 4.2vw, 48px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.2);
+  white-space: nowrap;
+  user-select: none;
+  text-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+}
 .badge {
   position: absolute;
   top: 8px;
   right: 8px;
-  padding: 2px 7px;
+  z-index: 2;
+  padding: 2px 8px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: #fff;
-  background: rgba(24, 160, 88, 0.88);
-  backdrop-filter: blur(4px);
+  background: rgba(24, 160, 88, 0.9);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(6px);
 }
 .scrim {
   position: absolute;
   inset: auto 0 0 0;
-  padding: 24px 10px 10px;
-  background: linear-gradient(to top, var(--scrim-strong) 0%, var(--scrim-strong) 15%, transparent 100%);
+  z-index: 2;
+  padding: 28px 10px 10px;
+  background: linear-gradient(
+    to top,
+    var(--scrim-strong) 0%,
+    var(--scrim-strong) 22%,
+    transparent 100%
+  );
   color: #fff;
 }
 .scrim-title {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   line-height: 1.35;
   display: -webkit-box;
@@ -103,17 +164,18 @@ const broken = ref(false)
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 .scrim-meta {
   margin-top: 4px;
-  font-size: 12px;
-  opacity: 0.8;
+  font-size: 11.5px;
+  opacity: 0.84;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 .scrim-count {
-  opacity: 0.75;
+  opacity: 0.78;
 }
 </style>

@@ -4,6 +4,7 @@ import {
   CloudDownloadOutline,
   CloudUploadOutline,
   DocumentTextOutline,
+  LayersOutline,
   LogInOutline,
   LogOutOutline,
   MenuOutline,
@@ -13,13 +14,14 @@ import {
   SpeedometerOutline,
   SunnyOutline,
 } from '@vicons/ionicons5'
-import type { MenuOption } from 'naive-ui'
-import { NIcon, useMessage } from 'naive-ui'
+import type { DropdownOption, MenuOption } from 'naive-ui'
+import { NIcon, useLoadingBar, useMessage } from 'naive-ui'
 import type { Component } from 'vue'
-import { computed, h, nextTick, ref, watch } from 'vue'
+import { computed, h, nextTick, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { authError, currentUser, isAdmin, isAuthenticated, logout } from '@/api/auth'
+import JobsDrawer from '@/components/JobsDrawer.vue'
 import { pageHeading } from '@/composables/usePageHeading'
 
 defineProps<{ dark: boolean }>()
@@ -28,6 +30,22 @@ defineEmits<{ toggleTheme: [] }>()
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
+const loadingBar = useLoadingBar()
+
+const removeBefore = router.beforeEach(() => {
+  loadingBar.start()
+})
+const removeAfter = router.afterEach(() => {
+  loadingBar.finish()
+})
+const removeError = router.onError(() => {
+  loadingBar.error()
+})
+onUnmounted(() => {
+  removeBefore()
+  removeAfter()
+  removeError()
+})
 
 // 登录态探测（fetchMe）遇到网络故障 / 后端 500 时不会悄悄把人判成未登录，
 // 而是落到这里——用 toast 把「服务暂不可达」和「确实没登录」区分开给用户看。
@@ -35,13 +53,13 @@ watch(authError, (err) => {
   if (err) message.error(`登录状态检查失败：${err.message}`)
 })
 
-// --- 移动端导航：窄屏下横向导航挤不下，改成汉堡按钮开抽屉 ---
 const mobileMenuOpen = ref(false)
+const jobsDrawerOpen = ref(false)
+const activeJobsCount = ref(0)
+const isLoginRoute = computed(() => route.name === 'login')
 
 async function handleLogout() {
   await logout()
-  // 整站都要登录，退出后留在原地那页也一样看不了（后端会回 401），直接跳登录页，
-  // 避免中间那一瞬间的空白/报错闪烁。
   void router.push({ name: 'login' })
 }
 
@@ -53,9 +71,6 @@ function link(name: string, label: string) {
   return () => h(RouterLink, { to: { name } }, { default: () => label })
 }
 
-// 网盘资源放在「运维」而不是「发现」：它是按链接维度的全量清单，
-// 后端要求管理员才能读（`AdminUserDep`），用途是排查「某个网盘是不是大面积失效了」，
-// 而不是给使用者浏览内容 —— 那条路径是作品检索。
 interface Entry {
   key: string
   label: string
@@ -78,11 +93,8 @@ const GROUPS: { group: string; entries: Entry[] }[] = [
   },
 ]
 
-// 访客看不到「运维」分组。只是省掉一次必然被弹回的点击 —— 真正的拦截在后端
-// （`AdminUserDep` 回 403）和路由守卫（`meta.requiresAdmin`）那两层。
 const visibleGroups = computed(() => GROUPS.filter((g) => g.group !== '运维' || isAdmin.value))
 
-// 移动端抽屉仍然用 n-menu 摊开两组——它是叠在内容上方的浮层，不像常驻侧栏那样定义「这是个后台系统」
 const drawerMenuOptions = computed<MenuOption[]>(() =>
   visibleGroups.value.map((g) => ({
     type: 'group',
@@ -96,25 +108,42 @@ const drawerMenuOptions = computed<MenuOption[]>(() =>
   })),
 )
 
-// 详情页要让「作品检索」保持高亮，否则进详情后顶栏看起来什么都没选中
 const activeKey = computed(() => {
   const name = String(route.name ?? '')
   return name === 'media-detail' ? 'media' : name
 })
 
-// 顶栏中间的面包屑：从分组里反查当前页所属分组，详情页例外，用页面自己上报的 pageHeading
-const breadcrumb = computed(() => {
+// 只在二级详情页显示顶栏面包屑：一级页面导航项本身已高亮，避免在 1280px 屏下与导航争夺宽度
+const detailBreadcrumb = computed(() => {
   if (route.name === 'media-detail') {
-    return { group: '发现 · 作品检索', label: pageHeading.value ?? '加载中…' }
+    return pageHeading.value ?? '加载中…'
   }
-  for (const g of GROUPS) {
-    const entry = g.entries.find((e) => e.key === activeKey.value)
-    if (entry) return { group: g.group, label: entry.label }
-  }
-  return { group: '', label: (route.meta.title as string | undefined) ?? '' }
+  return null
 })
 
-// 切页面后抽屉里的旧菜单还开着会挡住新页面，导航一发生就收起
+const userInitial = computed(() => {
+  const name = currentUser.value?.username?.trim() ?? ''
+  return name ? name[0]!.toUpperCase() : 'U'
+})
+
+const userMenuOptions = computed<DropdownOption[]>(() => [
+  {
+    key: 'identity',
+    label: `${currentUser.value?.username ?? ''}（${isAdmin.value ? '管理员' : '访客'}）`,
+    disabled: true,
+  },
+  { type: 'divider', key: 'div' },
+  {
+    key: 'logout',
+    label: '退出登录',
+    icon: renderIcon(LogOutOutline),
+  },
+])
+
+function onUserMenuSelect(key: string) {
+  if (key === 'logout') void handleLogout()
+}
+
 watch(
   () => route.path,
   () => {
@@ -127,9 +156,30 @@ watch(
 </script>
 
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ 'shell-auth': isLoginRoute }">
     <a class="skip-link" href="#main-content">跳到主要内容</a>
-    <header class="navbar">
+
+    <!-- 登录页采用沉浸式无导航布局，仅右上角保留主题切换 -->
+    <div v-if="isLoginRoute" class="auth-floating-bar">
+      <n-tooltip>
+        <template #trigger>
+          <n-button
+            quaternary
+            circle
+            :aria-label="dark ? '切换到浅色' : '切换到深色'"
+            @click="$emit('toggleTheme')"
+          >
+            <n-icon size="18">
+              <MoonOutline v-if="!dark" />
+              <SunnyOutline v-else />
+            </n-icon>
+          </n-button>
+        </template>
+        {{ dark ? '切换到浅色' : '切换到深色' }}
+      </n-tooltip>
+    </div>
+
+    <header v-else class="navbar">
       <div class="navbar-inner">
         <div class="nav-left">
           <RouterLink :to="{ name: 'media' }" class="brand">
@@ -137,10 +187,7 @@ watch(
             <span class="brand-name">funflix</span>
           </RouterLink>
 
-          <!-- 运维页直接平铺，不再收进「运维」下拉：访客看不到它们，看得到的就是
-               admin，没必要让唯一的受众多点一次。分组边界用一道竖线交代，免得读成
-               一排地位相同的六个入口。 -->
-          <nav class="nav-links">
+          <nav class="nav-links" aria-label="主导航">
             <template v-for="(g, gi) in visibleGroups" :key="g.group">
               <span v-if="gi > 0" class="nav-sep" aria-hidden="true" />
               <RouterLink
@@ -157,10 +204,10 @@ watch(
         </div>
 
         <div class="nav-center">
-          <span v-if="breadcrumb.label" class="crumb">
-            <span v-if="breadcrumb.group" class="crumb-group">{{ breadcrumb.group }}</span>
-            <span v-if="breadcrumb.group" class="crumb-sep">/</span>
-            <span class="crumb-label">{{ breadcrumb.label }}</span>
+          <span v-if="detailBreadcrumb" class="crumb">
+            <span class="crumb-group">作品检索</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-label">{{ detailBreadcrumb }}</span>
           </span>
         </div>
 
@@ -176,23 +223,8 @@ watch(
           >
             <n-icon size="18"><MenuOutline /></n-icon>
           </n-button>
-          <n-space :size="2" align="center">
-            <n-tooltip v-if="isAuthenticated">
-              <template #trigger>
-                <n-button quaternary circle aria-label="退出登录" @click="handleLogout">
-                  <n-icon size="18"><LogOutOutline /></n-icon>
-                </n-button>
-              </template>
-              {{ currentUser?.username }} · 退出登录
-            </n-tooltip>
-            <n-tooltip v-else>
-              <template #trigger>
-                <n-button quaternary circle aria-label="登录" @click="router.push({ name: 'login' })">
-                  <n-icon size="18"><LogInOutline /></n-icon>
-                </n-button>
-              </template>
-              登录
-            </n-tooltip>
+
+          <n-space :size="4" align="center">
             <n-tooltip>
               <template #trigger>
                 <n-button
@@ -209,7 +241,24 @@ watch(
               </template>
               {{ dark ? '切换到浅色' : '切换到深色' }}
             </n-tooltip>
-            <n-tooltip>
+
+            <n-tooltip v-if="isAdmin">
+              <template #trigger>
+                <n-badge :value="activeJobsCount" :max="99" :show="activeJobsCount > 0">
+                  <n-button
+                    quaternary
+                    circle
+                    aria-label="打开后台任务中心"
+                    @click="jobsDrawerOpen = true"
+                  >
+                    <n-icon size="18"><LayersOutline /></n-icon>
+                  </n-button>
+                </n-badge>
+              </template>
+              后台任务中心
+            </n-tooltip>
+
+            <n-tooltip v-if="isAdmin">
               <template #trigger>
                 <n-button
                   quaternary
@@ -225,12 +274,38 @@ watch(
               </template>
               接口文档
             </n-tooltip>
+
+            <n-dropdown
+              v-if="isAuthenticated"
+              trigger="click"
+              :options="userMenuOptions"
+              @select="onUserMenuSelect"
+            >
+              <button
+                type="button"
+                class="user-pill"
+                :aria-label="`当前账号 ${currentUser?.username ?? ''}`"
+              >
+                <span class="user-avatar" :class="{ admin: isAdmin }">{{ userInitial }}</span>
+                <span class="user-name">{{ currentUser?.username }}</span>
+                <span v-if="isAdmin" class="role-dot" title="管理员" />
+              </button>
+            </n-dropdown>
+
+            <n-tooltip v-else>
+              <template #trigger>
+                <n-button quaternary circle aria-label="登录" @click="router.push({ name: 'login' })">
+                  <n-icon size="18"><LogInOutline /></n-icon>
+                </n-button>
+              </template>
+              登录
+            </n-tooltip>
           </n-space>
         </div>
       </div>
     </header>
 
-    <main id="main-content" class="content" tabindex="-1">
+    <main id="main-content" class="content" :class="{ 'content-auth': isLoginRoute }" tabindex="-1">
       <RouterView v-slot="{ Component }">
         <transition name="fade" mode="out-in">
           <component :is="Component" />
@@ -238,7 +313,7 @@ watch(
       </RouterView>
     </main>
 
-    <footer class="site-footer">
+    <footer v-if="!isLoginRoute" class="site-footer">
       <p>
         本站内容均整理自互联网公开信息，仅提供检索与索引，不存储或上传资源文件。如有侵权，
         <a
@@ -256,6 +331,12 @@ watch(
         <n-menu :value="activeKey" :options="drawerMenuOptions" :indent="16" />
       </n-drawer-content>
     </n-drawer>
+
+    <JobsDrawer
+      v-if="isAdmin"
+      v-model:show="jobsDrawerOpen"
+      @active-count="(n: number) => (activeJobsCount = n)"
+    />
   </div>
 </template>
 
@@ -265,6 +346,12 @@ watch(
   display: flex;
   flex-direction: column;
 }
+.auth-floating-bar {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  z-index: 20;
+}
 .skip-link {
   position: fixed;
   z-index: 100;
@@ -272,8 +359,8 @@ watch(
   left: 8px;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
-  background: var(--n-color, #fff);
-  color: var(--n-text-color, #111);
+  background: var(--surface-1);
+  color: inherit;
   text-decoration: none;
   transform: translateY(-160%);
   transition: transform 0.15s var(--ease);
@@ -286,9 +373,10 @@ watch(
   top: 0;
   z-index: 10;
   height: 56px;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.14);
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--nav-surface);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--rim-highlight);
 }
 .navbar-inner {
   height: 100%;
@@ -297,7 +385,7 @@ watch(
   padding: 0 24px;
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
 }
 .brand {
   flex: none;
@@ -318,7 +406,7 @@ watch(
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 2px 10px var(--accent-glow);
 }
 .brand-name {
   font-size: 16px;
@@ -329,50 +417,41 @@ watch(
   flex: none;
   display: flex;
   align-items: center;
-  gap: 28px;
+  gap: 24px;
 }
 .nav-links {
   display: flex;
   align-items: center;
-  /* 平铺后 admin 这里有六个入口，20px 的间距会把中间的面包屑挤没 */
-  gap: 18px;
+  gap: 6px;
 }
 .nav-sep {
   width: 1px;
-  height: 14px;
-  background: currentColor;
-  opacity: 0.16;
+  height: 16px;
+  margin: 0 6px;
+  background: var(--border-hover);
 }
 .nav-link {
-  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 14px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13.5px;
   font-weight: 500;
-  opacity: 0.62;
+  opacity: 0.68;
   cursor: pointer;
   text-decoration: none;
   color: inherit;
-  transition: opacity 0.15s var(--ease);
+  transition: opacity 0.15s var(--ease), background 0.15s var(--ease), color 0.15s var(--ease);
 }
 .nav-link:hover {
-  opacity: 0.95;
+  opacity: 1;
+  background: var(--surface-2);
 }
 .nav-link.active {
   opacity: 1;
-  color: var(--n-primary-color, #6d5ef8);
+  color: var(--focus-ring);
+  background: var(--accent-soft);
   font-weight: 600;
-}
-.nav-link.active::after {
-  position: absolute;
-  right: 0;
-  bottom: -18px;
-  left: 0;
-  height: 2px;
-  border-radius: 2px;
-  background: currentColor;
-  content: '';
 }
 .nav-center {
   flex: 1;
@@ -392,7 +471,7 @@ watch(
 }
 .crumb-sep {
   opacity: 0.3;
-  margin: 0 4px;
+  margin: 0 6px;
 }
 .crumb-label {
   font-weight: 600;
@@ -402,6 +481,54 @@ watch(
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.user-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 3px 10px 3px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
+}
+.user-pill:hover {
+  border-color: var(--border-hover);
+  background: var(--accent-soft);
+}
+.user-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: #525866;
+}
+.user-avatar.admin {
+  background: linear-gradient(135deg, #6d5ef8, #9b8afb);
+}
+.user-name {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.role-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #18a058;
 }
 .hamburger {
   display: none;
@@ -414,12 +541,17 @@ watch(
   margin: 0 auto;
   padding: 28px 24px 48px;
 }
+.content-auth {
+  max-width: none;
+  padding: 0;
+  display: flex;
+}
 .content:focus {
   outline: none;
 }
 .site-footer {
   width: 100%;
-  border-top: 1px solid rgba(128, 128, 128, 0.14);
+  border-top: 1px solid var(--border-subtle);
 }
 .site-footer p {
   max-width: 1600px;
@@ -435,10 +567,18 @@ watch(
   text-underline-offset: 2px;
 }
 .site-footer a:hover {
-  color: var(--n-primary-color, #6d5ef8);
+  color: var(--focus-ring);
 }
 
-/* 窄屏：横向导航链接与中间面包屑挤不下，收起来改走抽屉 */
+@media (max-width: 960px) {
+  .user-name {
+    display: none;
+  }
+  .user-pill {
+    padding: 3px;
+  }
+}
+
 @media (max-width: 768px) {
   .navbar-inner {
     gap: 8px;
@@ -456,6 +596,9 @@ watch(
   }
   .content {
     padding: 16px 16px 32px;
+  }
+  .content-auth {
+    padding: 0;
   }
   .site-footer p {
     padding: 16px;

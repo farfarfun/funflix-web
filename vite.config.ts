@@ -37,6 +37,9 @@ export default defineConfig({
     proxy: {
       '/api': { target: BACKEND, changeOrigin: true },
       '/healthz': { target: BACKEND, changeOrigin: true },
+      '/docs': { target: BACKEND, changeOrigin: true },
+      '/redoc': { target: BACKEND, changeOrigin: true },
+      '/openapi.json': { target: BACKEND, changeOrigin: true },
     },
   },
 })

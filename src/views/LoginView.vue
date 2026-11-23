@@ -11,11 +11,7 @@ const route = useRoute()
 const router = useRouter()
 const message = useMessage()
 
-/** 默认停在「登录」—— 注册是少数情况。 */
 const tab = ref<'login' | 'register'>('login')
-
-// 只有一个登录入口：访客和管理员打的本来就是同一个 `POST /auth/login`，角色由账号
-// 本身决定，不由入口决定。分成两个 tab 只会让人以为「选错 tab 会登不上」。
 const username = ref('')
 const password = ref('')
 
@@ -24,11 +20,6 @@ const regPassword = ref('')
 const regInviteCode = ref('')
 
 const submitting = ref(false)
-
-/**
- * 注册开关关着时连 tab 都不渲染。拿不到配置（后端挂了 / 网络不通）就按**不开放**
- * 处理：渲染出一个必然 403 的表单比少一个 tab 更难解释。
- */
 const registrationEnabled = ref(false)
 const oidcEnabled = ref(false)
 
@@ -42,18 +33,23 @@ onMounted(async () => {
   }
 })
 
+/** 仅放行站内相对路径，拦截外部跳转（//evil.com）与 /login 自循环。 */
+function safeRedirect(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  if (!raw.startsWith('/') || raw.startsWith('//')) return null
+  if (raw === '/login' || raw.startsWith('/login?')) return null
+  return raw
+}
+
 function loginWithOidc() {
-  const redirect = route.query.redirect
-  const next = typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')
-    ? `/web${redirect}`
-    : '/web/'
+  const safe = safeRedirect(route.query.redirect)
+  const next = safe ? `/web${safe}` : '/web/'
   window.location.assign(`/api/v1/auth/oidc/login?next=${encodeURIComponent(next)}`)
 }
 
-/** 登录后去哪儿：守卫带过来的 `redirect` 优先，否则给默认落地页。 */
 function land(fallback: 'media' | 'dashboard') {
-  const redirect = route.query.redirect
-  void router.push(typeof redirect === 'string' ? redirect : { name: fallback })
+  const safe = safeRedirect(route.query.redirect)
+  void router.push(safe ?? { name: fallback })
 }
 
 async function submitLogin() {
@@ -64,7 +60,6 @@ async function submitLogin() {
   submitting.value = true
   try {
     await login(username.value, password.value)
-    // 落地页按**登录后拿到的角色**定，不按入口定：admin 进大盘，其余进作品检索。
     land(isAdmin.value ? 'dashboard' : 'media')
   } catch (e) {
     message.error(e instanceof ApiError ? e.message : '登录失败')
@@ -80,7 +75,6 @@ async function submitRegister() {
   }
   submitting.value = true
   try {
-    // 注册成功即已登录，直接进站，不用再登一次。
     await register(regUsername.value, regPassword.value, regInviteCode.value)
     land('media')
   } catch (e) {
@@ -92,89 +86,170 @@ async function submitRegister() {
 </script>
 
 <template>
-  <div class="wrap">
-    <n-card size="large" class="card">
-      <n-button v-if="oidcEnabled" type="primary" block @click="loginWithOidc">
-        <template #icon><n-icon><LogInOutline /></n-icon></template>
-        使用统一账号登录
-      </n-button>
-      <n-tabs v-else v-model:value="tab" type="line" animated>
-        <n-tab-pane name="login" tab="登录">
-          <n-form @submit.prevent="submitLogin">
-            <n-form-item label="用户名" :show-feedback="false">
-              <n-input
-                v-model:value="username"
-                placeholder="用户名"
-                :input-props="{ autocomplete: 'username' }"
-              />
-            </n-form-item>
-            <n-form-item label="密码" :show-feedback="false" class="mt">
-              <n-input
-                v-model:value="password"
-                type="password"
-                show-password-on="click"
-                placeholder="密码"
-                :input-props="{ autocomplete: 'current-password' }"
-              />
-            </n-form-item>
-            <n-button type="primary" attr-type="submit" block class="mt-lg" :loading="submitting">
-              <template #icon><n-icon><LogInOutline /></n-icon></template>
-              进入站点
-            </n-button>
-          </n-form>
-          <n-text depth="3" class="hint">
-            本站需要口令访问，口令由站点维护者提供。「运维」区（大盘 / 采集源 / 原始文本 /
-            网盘资源）按账号角色开放，管理员登录后自动可见。
-          </n-text>
-        </n-tab-pane>
+  <div class="auth-stage">
+    <div class="ambient-glow" aria-hidden="true" />
+    <div class="auth-panel">
+      <div class="brand-lockup">
+        <div class="brand-badge">F</div>
+        <h1 class="brand-title">funflix</h1>
+        <p class="brand-sub">影视网盘资源聚合检索与可用性索引</p>
+      </div>
 
-        <n-tab-pane v-if="registrationEnabled" name="register" tab="注册">
-          <n-form @submit.prevent="submitRegister">
-            <n-form-item label="用户名" :show-feedback="false">
-              <n-input
-                v-model:value="regUsername"
-                placeholder="用户名"
-                :input-props="{ autocomplete: 'username' }"
-              />
-            </n-form-item>
-            <n-form-item label="密码" :show-feedback="false" class="mt">
-              <n-input
-                v-model:value="regPassword"
-                type="password"
-                show-password-on="click"
-                placeholder="至少 6 位"
-                :input-props="{ autocomplete: 'new-password' }"
-              />
-            </n-form-item>
-            <n-form-item label="邀请码" :show-feedback="false" class="mt">
-              <n-input
-                v-model:value="regInviteCode"
-                placeholder="邀请码"
-                :input-props="{ autocomplete: 'off' }"
-              />
-            </n-form-item>
-            <n-button type="primary" attr-type="submit" block class="mt-lg" :loading="submitting">
-              <template #icon><n-icon><PersonAddOutline /></n-icon></template>
-              注册并进入
-            </n-button>
-          </n-form>
-          <n-text depth="3" class="hint"> 注册需要邀请码，向站点维护者索取。 </n-text>
-        </n-tab-pane>
-      </n-tabs>
-    </n-card>
+      <n-card size="large" class="card">
+        <n-button v-if="oidcEnabled" type="primary" size="large" block @click="loginWithOidc">
+          <template #icon><n-icon><LogInOutline /></n-icon></template>
+          使用统一账号登录
+        </n-button>
+        <n-tabs v-else v-model:value="tab" type="line" animated>
+          <n-tab-pane name="login" tab="登录">
+            <n-form @submit.prevent="submitLogin">
+              <n-form-item label="用户名" :show-feedback="false">
+                <n-input
+                  v-model:value="username"
+                  placeholder="用户名"
+                  :input-props="{ autocomplete: 'username' }"
+                />
+              </n-form-item>
+              <n-form-item label="密码" :show-feedback="false" class="mt">
+                <n-input
+                  v-model:value="password"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="密码"
+                  :input-props="{ autocomplete: 'current-password' }"
+                />
+              </n-form-item>
+              <n-button
+                type="primary"
+                attr-type="submit"
+                size="large"
+                block
+                class="mt-lg"
+                :loading="submitting"
+              >
+                <template #icon><n-icon><LogInOutline /></n-icon></template>
+                进入站点
+              </n-button>
+            </n-form>
+            <n-text depth="3" class="hint">
+              本站需要口令访问。「运维」区按账号角色开放，管理员登录后自动可见。
+            </n-text>
+          </n-tab-pane>
+
+          <n-tab-pane v-if="registrationEnabled" name="register" tab="注册">
+            <n-form @submit.prevent="submitRegister">
+              <n-form-item label="用户名" :show-feedback="false">
+                <n-input
+                  v-model:value="regUsername"
+                  placeholder="用户名"
+                  :input-props="{ autocomplete: 'username' }"
+                />
+              </n-form-item>
+              <n-form-item label="密码" :show-feedback="false" class="mt">
+                <n-input
+                  v-model:value="regPassword"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="至少 6 位"
+                  :input-props="{ autocomplete: 'new-password' }"
+                />
+              </n-form-item>
+              <n-form-item label="邀请码" :show-feedback="false" class="mt">
+                <n-input
+                  v-model:value="regInviteCode"
+                  placeholder="邀请码"
+                  :input-props="{ autocomplete: 'off' }"
+                />
+              </n-form-item>
+              <n-button
+                type="primary"
+                attr-type="submit"
+                size="large"
+                block
+                class="mt-lg"
+                :loading="submitting"
+              >
+                <template #icon><n-icon><PersonAddOutline /></n-icon></template>
+                注册并进入
+              </n-button>
+            </n-form>
+            <n-text depth="3" class="hint">注册需要邀请码，向站点维护者索取。</n-text>
+          </n-tab-pane>
+        </n-tabs>
+      </n-card>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.wrap {
-  min-height: calc(100vh - 52px - 48px);
+.auth-stage {
+  position: relative;
+  flex: 1;
+  min-height: 100dvh;
+  width: 100%;
+  padding: 24px 16px;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+}
+.ambient-glow {
+  position: absolute;
+  width: 640px;
+  height: 640px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -56%);
+  background: radial-gradient(
+    circle,
+    var(--accent-glow) 0%,
+    rgba(109, 94, 248, 0.06) 45%,
+    transparent 72%
+  );
+  pointer-events: none;
+  filter: blur(20px);
+}
+.auth-panel {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 390px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+}
+.brand-lockup {
+  text-align: center;
+}
+.brand-badge {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 12px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #6d5ef8, #a78bfa);
+  color: #fff;
+  font-size: 22px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 28px var(--accent-glow);
+}
+.brand-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+.brand-sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  opacity: 0.62;
 }
 .card {
   width: 100%;
-  max-width: 360px;
+  box-shadow: var(--shadow-lg), var(--rim-highlight);
 }
 .mt {
   margin-top: 14px;

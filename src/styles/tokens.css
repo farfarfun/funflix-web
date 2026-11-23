@@ -20,23 +20,35 @@
 
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
   --focus-ring: #6d5ef8;
-  --nav-surface: rgba(255, 255, 255, 0.88);
+  --accent-soft: rgba(109, 94, 248, 0.14);
+  --accent-glow: rgba(109, 94, 248, 0.28);
+  --nav-surface: rgba(255, 255, 255, 0.84);
 
-  /* 海报网格、详情页 hero 这类不走 n-card 的自绘区域用，浅色默认值 */
-  --bg-canvas: #f2f3f6;
-  --scrim-strong: rgba(10, 10, 14, 0.82);
-  --scrim-soft: rgba(10, 10, 14, 0.32);
+  /* 统一层级表面与边框 token，减少组件内硬编码灰色透明度 */
+  --bg-canvas: #f2f4f8;
+  --surface-1: #ffffff;
+  --surface-2: rgba(17, 18, 23, 0.035);
+  --border-subtle: rgba(16, 24, 40, 0.09);
+  --border-hover: rgba(16, 24, 40, 0.18);
+  --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  --scrim-strong: rgba(10, 10, 14, 0.84);
+  --scrim-soft: rgba(10, 10, 14, 0.34);
   --poster-surface: rgba(17, 18, 23, 0.04);
 }
 
 /* 媒体站默认深色，这里独立于 naive-ui 的 theme-overrides 走一套自己的 class 开关，
    因为海报网格/hero 渐变这些自绘区域不经过 naive-ui 组件，拿不到它的主题变量 */
 :root.dark {
-  --bg-canvas: #0b0c10;
-  --nav-surface: rgba(11, 12, 16, 0.88);
-  --scrim-strong: rgba(0, 0, 0, 0.88);
-  --scrim-soft: rgba(0, 0, 0, 0.4);
-  --poster-surface: rgba(255, 255, 255, 0.06);
+  --bg-canvas: #0a0b10;
+  --surface-1: #12141c;
+  --surface-2: rgba(255, 255, 255, 0.045);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-hover: rgba(255, 255, 255, 0.16);
+  --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --nav-surface: rgba(10, 11, 16, 0.82);
+  --scrim-strong: rgba(5, 6, 10, 0.9);
+  --scrim-soft: rgba(5, 6, 10, 0.42);
+  --poster-surface: rgba(255, 255, 255, 0.055);
 }
 
 html,
