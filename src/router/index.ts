@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
-import { authReady, fetchMe, isAdmin, isAuthenticated } from '@/api/auth'
+import { authReady, fetchMe, isAdmin, isAuthenticated, setSessionExpiredHandler } from '@/api/auth'
 
 /**
  * 两道门，对应后端的 `CurrentUserDep` / `AdminUserDep`：
@@ -84,7 +84,7 @@ export const router = createRouter({
       meta: { title: '页面不存在' },
     },
   ],
-  scrollBehavior: () => ({ top: 0 }),
+  scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
 })
 
 router.beforeEach(async (to) => {
@@ -107,4 +107,11 @@ router.beforeEach(async (to) => {
 router.afterEach((to) => {
   const title = to.meta.title as string | undefined
   document.title = title ? `${title} · funflix` : 'funflix'
+})
+
+// 任意接口返回 401（会话过期）时自动跳回登录页并带上当前路径，登录成功后原路返回
+setSessionExpiredHandler(() => {
+  const current = router.currentRoute.value
+  if (current.name === 'login') return
+  void router.replace({ name: 'login', query: { redirect: current.fullPath } })
 })

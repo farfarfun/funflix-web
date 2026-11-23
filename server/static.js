@@ -4,14 +4,27 @@
 // - 其他看起来像文件的路径（最后一段带 `.`，例如 favicon.ico）同样直接 404。
 // - 除此之外的未命中一律回退到 index.html，交给前端路由处理。
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib'
+
+const gzipAsync = promisify(gzip)
+const brotliAsync = promisify(brotliCompress)
 
 const ASSETS_PREFIX = 'assets/'
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
 const NO_CACHE = 'no-cache'
-const GZIP_MIN_SIZE = 1024
+const COMPRESS_MIN_SIZE = 1024
+const MAX_COMPRESS_CACHE_ENTRIES = 128
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+  'X-Frame-Options': 'DENY',
+}
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt', '.map'])
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -72,56 +85,118 @@ async function statFile(filePath) {
   }
 }
 
-function sendFile(res, req, filePath, size, cacheControl) {
-  return new Promise((resolve, reject) => {
-    const ext = path.extname(filePath).toLowerCase()
-    const contentType = MIME_TYPES[ext] ?? 'application/octet-stream'
-    const acceptEncoding = req.headers['accept-encoding'] ?? ''
-    const canGzip = size >= GZIP_MIN_SIZE && /\bgzip\b/.test(acceptEncoding)
+function makeEtag(fileStat) {
+  return `W/"${fileStat.size.toString(16)}-${Math.trunc(fileStat.mtimeMs).toString(16)}"`
+}
 
-    if (!canGzip) {
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Content-Length': size,
-        'Cache-Control': cacheControl,
-      })
+function pickEncoding(acceptEncoding) {
+  if (/\bbr\b/.test(acceptEncoding)) return 'br'
+  if (/\bgzip\b/.test(acceptEncoding)) return 'gzip'
+  return null
+}
+
+async function sendFile(res, req, filePath, fileStat, cacheControl, compressCache) {
+  const ext = path.extname(filePath).toLowerCase()
+  const contentType = MIME_TYPES[ext] ?? 'application/octet-stream'
+  const etag = makeEtag(fileStat)
+  const isHead = req.method === 'HEAD'
+
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, {
+      ...SECURITY_HEADERS,
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      Vary: 'Accept-Encoding',
+    })
+    res.end()
+    return
+  }
+
+  const acceptEncoding = req.headers['accept-encoding'] ?? ''
+  const encoding =
+    fileStat.size >= COMPRESS_MIN_SIZE && COMPRESSIBLE_EXTS.has(ext)
+      ? pickEncoding(acceptEncoding)
+      : null
+
+  if (!encoding) {
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': contentType,
+      'Content-Length': fileStat.size,
+      'Cache-Control': cacheControl,
+      ETag: etag,
+    })
+    if (isHead) {
+      res.end()
+      return
+    }
+    await new Promise((resolve, reject) => {
       const stream = createReadStream(filePath)
       stream.on('error', reject)
       stream.pipe(res)
       stream.on('close', resolve)
-      return
-    }
-
-    const chunks = []
-    const stream = createReadStream(filePath)
-    stream.on('data', (c) => chunks.push(c))
-    stream.on('error', reject)
-    stream.on('end', () => {
-      const gzipped = gzipSync(Buffer.concat(chunks))
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Content-Encoding': 'gzip',
-        'Content-Length': gzipped.length,
-        'Cache-Control': cacheControl,
-        Vary: 'Accept-Encoding',
-      })
-      res.end(gzipped)
-      resolve()
     })
+    return
+  }
+
+  const cacheKey = `${encoding}:${filePath}:${fileStat.size}:${Math.trunc(fileStat.mtimeMs)}`
+  let compressed = compressCache.get(cacheKey)
+  if (!compressed) {
+    const raw = await readFile(filePath)
+    compressed =
+      encoding === 'br'
+        ? await brotliAsync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+        : await gzipAsync(raw)
+    if (compressCache.size >= MAX_COMPRESS_CACHE_ENTRIES) {
+      const oldestKey = compressCache.keys().next().value
+      if (oldestKey !== undefined) compressCache.delete(oldestKey)
+    }
+    compressCache.set(cacheKey, compressed)
+  }
+
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'Content-Type': contentType,
+    'Content-Encoding': encoding,
+    'Content-Length': compressed.length,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    Vary: 'Accept-Encoding',
   })
+  res.end(isHead ? undefined : compressed)
 }
 
 // webPrefix 例如 '/web'；staticDir 是 dist/ 的绝对路径。
 export function createStaticHandler(staticDir, webPrefix) {
+  const compressCache = new Map()
+
   return async function handleStatic(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, {
+        ...SECURITY_HEADERS,
+        Allow: 'GET, HEAD',
+        'Content-Type': 'text/plain; charset=utf-8',
+      })
+      res.end('Method Not Allowed')
+      return
+    }
+
     if (!(await frontendReady(staticDir))) {
-      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.writeHead(503, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' })
       res.end(BUILD_HINT)
       return
     }
 
-    const url = new URL(req.url, 'http://internal')
-    let relPath = decodeURIComponent(url.pathname.slice(webPrefix.length))
+    let url
+    let relPath
+    try {
+      url = new URL(req.url ?? '/', 'http://internal')
+      relPath = decodeURIComponent(url.pathname.slice(webPrefix.length))
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Bad Request')
+      return
+    }
     if (relPath.startsWith('/')) relPath = relPath.slice(1)
     if (relPath === '') relPath = 'index.html'
 
@@ -153,6 +228,6 @@ export function createStaticHandler(staticDir, webPrefix) {
     }
 
     const cacheControl = servedFromAssets && !servedIndexFallback ? IMMUTABLE_CACHE : NO_CACHE
-    await sendFile(res, req, target, fileStat.size, cacheControl)
+    await sendFile(res, req, target, fileStat, cacheControl, compressCache)
   }
 }

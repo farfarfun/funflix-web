@@ -11,21 +11,38 @@ import { redactUrl } from './url.js'
  * @param {string} backendBaseUrl 后端服务的 HTTP(S) 基础地址。
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void} 请求处理函数；后端连接失败时返回 502。
  */
-export function createProxyHandler(backendBaseUrl) {
+export function createProxyHandler(backendBaseUrl, opts = {}) {
   const backend = new URL(backendBaseUrl)
-  const transport = backend.protocol === 'https:' ? https : http
+  const isHttps = backend.protocol === 'https:'
+  const transport = isHttps ? https : http
+  const agent = isHttps
+    ? new https.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 })
+    : new http.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 })
+  const timeoutMs = opts.timeoutMs ?? 120_000
 
-  return function handleProxy(req, res) {
-    const headers = { ...req.headers, host: backend.host }
+  function handleProxy(req, res) {
+    const remoteAddr = req.socket?.remoteAddress
+    const priorFor = req.headers['x-forwarded-for']
+    const forwardedFor = priorFor
+      ? `${priorFor}, ${remoteAddr ?? ''}`
+      : remoteAddr
+    const headers = {
+      ...req.headers,
+      host: backend.host,
+      'x-forwarded-host': req.headers['x-forwarded-host'] ?? req.headers.host ?? backend.host,
+      'x-forwarded-proto': req.headers['x-forwarded-proto'] ?? (req.socket?.encrypted ? 'https' : 'http'),
+      ...(forwardedFor ? { 'x-forwarded-for': forwardedFor } : {}),
+    }
 
     const proxyReq = transport.request(
       {
         protocol: backend.protocol,
         hostname: backend.hostname,
-        port: backend.port || (backend.protocol === 'https:' ? 443 : 80),
+        port: backend.port || (isHttps ? 443 : 80),
         method: req.method,
         path: req.url,
         headers,
+        agent,
       },
       (proxyRes) => {
         res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers)
@@ -33,9 +50,26 @@ export function createProxyHandler(backendBaseUrl) {
       },
     )
 
+    if (timeoutMs > 0) {
+      proxyReq.setTimeout(timeoutMs, () => {
+        proxyReq.destroy(Object.assign(new Error('Gateway Timeout'), { code: 'ETIMEDOUT' }))
+      })
+    }
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        proxyReq.destroy()
+      }
+    })
+
     proxyReq.on('error', (err) => {
       if (res.headersSent) {
         res.destroy()
+        return
+      }
+      if (err?.code === 'ETIMEDOUT') {
+        res.writeHead(504, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end(`Gateway Timeout: 后端响应超时 ${redactUrl(backendBaseUrl)}`)
         return
       }
       res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -44,4 +78,7 @@ export function createProxyHandler(backendBaseUrl) {
 
     req.pipe(proxyReq)
   }
+
+  handleProxy.close = () => agent.destroy()
+  return handleProxy
 }

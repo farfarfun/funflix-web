@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useMessage } from 'naive-ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
-import type { Quality, Resource } from '@/api/types'
+import type { Provider, Quality, Resource } from '@/api/types'
 import {
   CHECK_STATUS_LABEL,
   CHECK_STATUS_TYPE,
@@ -13,7 +13,17 @@ import {
   QUALITY_LABEL,
 } from '@/utils/display'
 
-const props = defineProps<{ resources: Resource[]; loading?: boolean }>()
+const props = defineProps<{
+  resources: Resource[]
+  loading?: boolean
+  inspectable?: boolean
+  recheckingIds?: Set<string>
+}>()
+
+const emit = defineEmits<{
+  inspect: [resource: Resource]
+  recheck: [resource: Resource]
+}>()
 
 const message = useMessage()
 
@@ -22,23 +32,44 @@ async function copy(text: string, what: string) {
     await navigator.clipboard.writeText(text)
     message.success(`${what}已复制`)
   } catch {
-    // 非 HTTPS 且非 localhost 时 clipboard API 不可用，这时告诉用户手动复制
     message.warning('当前环境不允许自动复制，请手动选中链接')
   }
 }
 
-// --- 只看有效 / 按画质·大小排序 --------------------------------------------
-// 详情接口一次性把这部作品的资源全量返回（最多 200 条），客户端筛选/排序即可，
-// 不需要再打一次接口。有效资源本来就由后端排在前面，这里只是让「只看有效」
-// 和「按画质/大小挑」这两件事不用眼睛在列表里一行行扫。
+function copyWithPasscode(r: Resource) {
+  const payload = r.passcode ? `${r.url} 提取码：${r.passcode}` : r.url
+  void copy(payload, r.passcode ? '链接与提取码' : '链接')
+}
 
 const validOnly = ref(false)
+const selectedProvider = ref<Provider | null>(null)
 
 type SortKey = 'quality' | 'size' | null
 const sortKey = ref<SortKey>(null)
 const sortDir = ref<'asc' | 'desc'>('desc')
 
 const QUALITY_RANK: Record<Quality, number> = { '4k': 4, '1080p': 3, '720p': 2, sd: 1, unknown: 0 }
+
+/** 统计当前资源列表中各网盘的数量，超过 1 个网盘时展示网盘快捷筛选胶囊。 */
+const providerCounts = computed(() => {
+  const counts = new Map<Provider, number>()
+  for (const r of props.resources) {
+    counts.set(r.provider, (counts.get(r.provider) ?? 0) + 1)
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])
+})
+
+watch(
+  () => props.resources,
+  () => {
+    if (
+      selectedProvider.value &&
+      !props.resources.some((r) => r.provider === selectedProvider.value)
+    ) {
+      selectedProvider.value = null
+    }
+  },
+)
 
 function toggleSort(key: Exclude<SortKey, null>) {
   if (sortKey.value === key) {
@@ -57,6 +88,7 @@ function sortArrow(key: Exclude<SortKey, null>): string {
 const displayResources = computed(() => {
   let list = props.resources
   if (validOnly.value) list = list.filter((r) => r.check_status === 'valid')
+  if (selectedProvider.value) list = list.filter((r) => r.provider === selectedProvider.value)
   if (sortKey.value) {
     const key = sortKey.value
     const dir = sortDir.value === 'desc' ? -1 : 1
@@ -68,36 +100,83 @@ const displayResources = computed(() => {
   }
   return list
 })
+const validDisplayResources = computed(() =>
+  displayResources.value.filter((r) => r.check_status === 'valid'),
+)
+
+function copyAllValid() {
+  const lines = validDisplayResources.value.map((r) => {
+    const code = r.passcode ? ` 提取码：${r.passcode}` : ''
+    return `[${PROVIDER_LABEL[r.provider]}] ${r.url}${code}`
+  })
+  if (lines.length === 0) return
+  void copy(lines.join('\n'), `全部 ${lines.length} 条有效链接`)
+}
 </script>
 
 <template>
   <div>
-    <n-space v-if="resources.length > 0" align="center" :size="12" class="toolbar" :wrap="true">
-      <n-checkbox v-model:checked="validOnly">只看有效</n-checkbox>
-      <div class="sort-group">
+    <div v-if="resources.length > 0" class="toolbar-wrap">
+      <div v-if="providerCounts.length > 1" class="provider-chips" role="group" aria-label="按网盘筛选">
         <button
           type="button"
-          class="sort-chip"
-          :class="{ active: sortKey === 'quality' }"
-          :aria-pressed="sortKey === 'quality'"
-          @click="toggleSort('quality')"
+          class="chip"
+          :class="{ active: selectedProvider === null }"
+          :aria-pressed="selectedProvider === null"
+          @click="selectedProvider = null"
         >
-          画质{{ sortArrow('quality') }}
+          全部网盘 ({{ resources.length }})
         </button>
         <button
+          v-for="[prov, cnt] in providerCounts"
+          :key="prov"
           type="button"
-          class="sort-chip"
-          :class="{ active: sortKey === 'size' }"
-          :aria-pressed="sortKey === 'size'"
-          @click="toggleSort('size')"
+          class="chip"
+          :class="{ active: selectedProvider === prov }"
+          :aria-pressed="selectedProvider === prov"
+          @click="selectedProvider = selectedProvider === prov ? null : prov"
         >
-          大小{{ sortArrow('size') }}
+          <span class="dot" :style="{ background: PROVIDER_COLOR[prov] }" />
+          {{ PROVIDER_LABEL[prov] }} ({{ cnt }})
         </button>
       </div>
-      <n-text depth="3" style="font-size: 12px">
-        {{ displayResources.length }} / {{ resources.length }} 条
-      </n-text>
-    </n-space>
+
+      <n-space align="center" :size="12" class="toolbar" :wrap="true">
+        <n-checkbox v-model:checked="validOnly">只看有效</n-checkbox>
+        <div class="sort-group">
+          <button
+            type="button"
+            class="chip"
+            :class="{ active: sortKey === 'quality' }"
+            :aria-pressed="sortKey === 'quality'"
+            @click="toggleSort('quality')"
+          >
+            画质{{ sortArrow('quality') }}
+          </button>
+          <button
+            type="button"
+            class="chip"
+            :class="{ active: sortKey === 'size' }"
+            :aria-pressed="sortKey === 'size'"
+            @click="toggleSort('size')"
+          >
+            大小{{ sortArrow('size') }}
+          </button>
+        </div>
+        <n-button
+          v-if="validDisplayResources.length >= 2"
+          size="tiny"
+          secondary
+          type="primary"
+          @click="copyAllValid"
+        >
+          复制全部有效 ({{ validDisplayResources.length }})
+        </n-button>
+        <n-text depth="3" class="counter">
+          {{ displayResources.length }} / {{ resources.length }} 条
+        </n-text>
+      </n-space>
+    </div>
 
     <n-spin :show="loading">
       <n-empty v-if="resources.length === 0" description="暂无网盘资源" style="padding: 32px 0" />
@@ -107,25 +186,40 @@ const displayResources = computed(() => {
         style="padding: 32px 0"
       />
       <div v-else class="res-list">
-        <div v-for="r in displayResources" :key="r.id" class="res-row">
+        <div
+          v-for="r in displayResources"
+          :key="r.id"
+          class="res-row"
+          :class="{
+            'res-valid': r.check_status === 'valid',
+            'res-invalid': r.check_status === 'invalid',
+          }"
+        >
           <div class="res-provider">
             <span class="dot" :style="{ background: PROVIDER_COLOR[r.provider] }" />
             {{ PROVIDER_LABEL[r.provider] }}
           </div>
 
           <div class="res-main">
-            <n-space :size="6" align="center" :wrap="false">
+            <n-space :size="8" align="center" :wrap="true">
               <n-button text tag="a" :href="r.url" target="_blank" rel="noopener noreferrer">
                 打开
               </n-button>
-              <n-button text type="primary" @click="copy(r.url, '链接')">复制</n-button>
+              <n-button text type="primary" @click="copyWithPasscode(r)">
+                {{ r.passcode ? '复制链接+码' : '复制链接' }}
+              </n-button>
               <n-button v-if="r.passcode" text size="tiny" @click="copy(r.passcode!, '提取码')">
                 提取码 {{ r.passcode }}
               </n-button>
             </n-space>
-            <n-text v-if="r.title_raw" depth="3" class="raw-title" :title="r.title_raw">
-              {{ r.title_raw }}
-            </n-text>
+            <div v-if="r.title_raw || r.sharer_name" class="res-sub">
+              <n-text v-if="r.title_raw" depth="3" class="raw-title" :title="r.title_raw">
+                {{ r.title_raw }}
+              </n-text>
+              <span v-if="r.sharer_name" class="sharer-pill" :title="`分享者：${r.sharer_name}`">
+                @{{ r.sharer_name }}
+              </span>
+            </div>
           </div>
 
           <div class="res-meta">
@@ -141,6 +235,17 @@ const displayResources = computed(() => {
               </template>
               被 {{ r.seen_count }} 条分享提到过
             </n-tooltip>
+            <template v-if="inspectable">
+              <n-button size="tiny" quaternary @click="emit('inspect', r)">历史</n-button>
+              <n-button
+                size="tiny"
+                secondary
+                :loading="recheckingIds?.has(r.id)"
+                @click="emit('recheck', r)"
+              >
+                复查
+              </n-button>
+            </template>
           </div>
         </div>
       </div>
@@ -149,16 +254,31 @@ const displayResources = computed(() => {
 </template>
 
 <style scoped>
-.toolbar {
+.toolbar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin-bottom: 12px;
+}
+.provider-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .sort-group {
   display: flex;
   gap: 6px;
 }
-.sort-chip {
+.counter {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.chip {
   appearance: none;
-  border: 1px solid rgba(128, 128, 128, 0.28);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border-subtle);
   background: transparent;
   color: inherit;
   font: inherit;
@@ -166,16 +286,23 @@ const displayResources = computed(() => {
   padding: 3px 10px;
   border-radius: 999px;
   cursor: pointer;
-  opacity: 0.7;
-  transition: opacity 0.15s var(--ease), color 0.15s var(--ease), border-color 0.15s var(--ease);
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+  transition:
+    opacity 0.15s var(--ease),
+    color 0.15s var(--ease),
+    border-color 0.15s var(--ease),
+    background 0.15s var(--ease);
 }
-.sort-chip:hover {
+.chip:hover {
   opacity: 1;
+  border-color: var(--border-hover);
 }
-.sort-chip.active {
+.chip.active {
   opacity: 1;
-  color: var(--n-primary-color, #6d5ef8);
-  border-color: var(--n-primary-color, #6d5ef8);
+  color: var(--focus-ring);
+  background: var(--accent-soft);
+  border-color: var(--focus-ring);
 }
 .res-list {
   display: flex;
@@ -187,18 +314,28 @@ const displayResources = computed(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border-radius: var(--radius-sm);
-  background: var(--poster-surface);
-  border: 1px solid rgba(128, 128, 128, 0.12);
-  transition: background 0.15s var(--ease);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  transition: background 0.15s var(--ease), border-color 0.15s var(--ease);
 }
 .res-row:hover {
-  background: rgba(128, 128, 128, 0.1);
+  border-color: var(--border-hover);
+  background: var(--accent-soft);
+}
+.res-valid {
+  box-shadow: inset 3px 0 0 #18a058;
+}
+.res-invalid {
+  opacity: 0.56;
+}
+.res-invalid:hover {
+  opacity: 0.85;
 }
 .res-provider {
   flex: none;
-  width: 84px;
+  width: 88px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -219,8 +356,28 @@ const displayResources = computed(() => {
   flex-direction: column;
   gap: 2px;
 }
+.res-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .raw-title {
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.sharer-pill {
+  flex: none;
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  opacity: 0.72;
+  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -233,13 +390,14 @@ const displayResources = computed(() => {
   gap: 8px;
   font-size: 12px;
   opacity: 0.85;
+  font-variant-numeric: tabular-nums;
 }
 .meta-item {
   white-space: nowrap;
 }
 
 @media (pointer: coarse) {
-  .sort-chip {
+  .chip {
     min-height: 44px;
   }
 }

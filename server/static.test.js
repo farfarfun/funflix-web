@@ -96,6 +96,35 @@ describe('createStaticHandler', () => {
     expect(res.status).toBe(404)
   })
 
+  it('命中 If-None-Match (ETag) 时返回 304 Not Modified', async () => {
+    writeFileSync(path.join(dir, 'index.html'), '<html>etag-test</html>')
+    await start(dir)
+    const first = await rawRequest('/web/')
+    expect(first.status).toBe(200)
+    expect(first.headers.etag).toBeTruthy()
+
+    const second = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/web/',
+          method: 'GET',
+          headers: { 'If-None-Match': first.headers.etag },
+        },
+        (res) => {
+          const chunks = []
+          res.on('data', (c) => chunks.push(c))
+          res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+    expect(second.status).toBe(304)
+    expect(second.body).toBe('')
+  })
+
   it('路径穿越：请求行里直接带未归一化的 .. 也不能读到 staticDir 外的文件', async () => {
     writeFileSync(path.join(dir, 'index.html'), '<html>spa</html>')
     // 在 staticDir 的父目录放一个「秘密文件」，staticDir 内部完全不该能读到它。
@@ -110,5 +139,58 @@ describe('createStaticHandler', () => {
     } finally {
       rmSync(secretPath, { force: true })
     }
+  })
+
+  it('HEAD 返回安全头与空响应体，POST 返回 405，大文件支持 Brotli (br) 压缩', async () => {
+    const bigHtml = '<html>' + 'funflix '.repeat(400) + '</html>'
+    writeFileSync(path.join(dir, 'index.html'), bigHtml)
+    await start(dir)
+
+    const headRes = await new Promise((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port, path: '/web/', method: 'HEAD' }, (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    expect(headRes.status).toBe(200)
+    expect(headRes.body.length).toBe(0)
+    expect(headRes.headers['x-content-type-options']).toBe('nosniff')
+    expect(headRes.headers['x-frame-options']).toBe('DENY')
+
+    const postRes = await new Promise((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port, path: '/web/', method: 'POST' }, (res) => {
+        res.resume()
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }))
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    expect(postRes.status).toBe(405)
+    expect(postRes.headers.allow).toBe('GET, HEAD')
+
+    const brRes = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/web/',
+          method: 'GET',
+          headers: { 'Accept-Encoding': 'gzip, br' },
+        },
+        (res) => {
+          const chunks = []
+          res.on('data', (c) => chunks.push(c))
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, size: Buffer.concat(chunks).length }))
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+    expect(brRes.status).toBe(200)
+    expect(brRes.headers['content-encoding']).toBe('br')
+    expect(brRes.size).toBeLessThan(bigHtml.length)
   })
 })

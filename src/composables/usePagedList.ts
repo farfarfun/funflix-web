@@ -1,14 +1,23 @@
-import { ref, shallowRef } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 
 import type { Page } from '@/api/types'
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === 'AbortError'
+    : err instanceof Error && err.name === 'AbortError'
+}
+
 /**
- * 翻页列表的取数、加载态与错误态。
+ * 翻页列表的取数、加载态、错误态与在途请求取消。
  *
- * 带请求序号：搜索框每敲一个字都会发一次请求，先发的后到时会用旧结果覆盖新结果，
- * 表现是「输入完却显示上一次的搜索结果」。只认最后一次请求的响应即可避免。
+ * 兼具请求序号 + `AbortController`：连续输入搜索词或快速翻页时主动取消上一个
+ * 仍在途的 HTTP 请求，既避免旧结果覆盖新结果，也节省后端与浏览器连接开销。
  */
-export function usePagedList<T>(load: (page: number, size: number) => Promise<Page<T>>, initialSize = 20) {
+export function usePagedList<T>(
+  load: (page: number, size: number, signal: AbortSignal) => Promise<Page<T>>,
+  initialSize = 20,
+) {
   const items = shallowRef<T[]>([])
   const total = ref(0)
   const page = ref(1)
@@ -17,23 +26,39 @@ export function usePagedList<T>(load: (page: number, size: number) => Promise<Pa
   const error = ref<string | null>(null)
 
   let latest = 0
+  let controller: AbortController | null = null
+
+  function abortInFlight(): void {
+    controller?.abort()
+    controller = null
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(abortInFlight)
+  }
 
   async function refresh(): Promise<void> {
+    abortInFlight()
+    const current = new AbortController()
+    controller = current
     const token = ++latest
     loading.value = true
     error.value = null
     try {
-      const data = await load(page.value, size.value)
-      if (token !== latest) return
+      const data = await load(page.value, size.value, current.signal)
+      if (token !== latest || current.signal.aborted) return
       items.value = data.items
       total.value = data.total
     } catch (e) {
-      if (token !== latest) return
+      if (token !== latest || current.signal.aborted || isAbortError(e)) return
       error.value = e instanceof Error ? e.message : String(e)
       items.value = []
       total.value = 0
     } finally {
-      if (token === latest) loading.value = false
+      if (token === latest) {
+        if (controller === current) controller = null
+        loading.value = false
+      }
     }
   }
 

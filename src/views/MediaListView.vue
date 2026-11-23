@@ -1,11 +1,21 @@
 <script setup lang="ts">
-import { AppsOutline, CloseCircleOutline, GridOutline, ListOutline, SearchOutline } from '@vicons/ionicons5'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import {
+  AppsOutline,
+  ArrowUpOutline,
+  CloseCircleOutline,
+  GridOutline,
+  ListOutline,
+  PricetagOutline,
+  SearchOutline,
+  TimeOutline,
+} from '@vicons/ionicons5'
+import type { InputInst } from 'naive-ui'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { isAdmin } from '@/api/auth'
 import { api } from '@/api/client'
-import type { MediaType, Provider } from '@/api/types'
+import type { MediaType, PopularTag, Provider, Quality, WorkSort } from '@/api/types'
 import MediaListRow from '@/components/MediaListRow.vue'
 import PosterCard from '@/components/PosterCard.vue'
 import { usePagedList } from '@/composables/usePagedList'
@@ -14,13 +24,12 @@ import {
   MEDIA_TYPE_LABEL,
   NON_VIDEO_MEDIA_TYPES,
   PROVIDER_LABEL,
+  QUALITY_LABEL,
   toOptions,
 } from '@/utils/display'
 
-/** 首屏骨架屏的占位数：够铺满一屏又不会渲染太多占位节点。 */
 const SKELETON_COUNT = 12
 
-// --- 展示格式：列表 / 小图卡片 / 大图卡片，记在本地，跨会话保留选择 -----------
 type ViewMode = 'list' | 'card-sm' | 'card-lg'
 const VIEW_KEY = 'funflix.mediaViewMode'
 const VIEW_MODES: { mode: ViewMode; icon: typeof ListOutline; label: string }[] = [
@@ -28,40 +37,93 @@ const VIEW_MODES: { mode: ViewMode; icon: typeof ListOutline; label: string }[] 
   { mode: 'card-sm', icon: AppsOutline, label: '小图卡片' },
   { mode: 'card-lg', icon: GridOutline, label: '大图卡片' },
 ]
-// 大部分条目没有封面图，卡片模式下空占位不好看，默认用信息密度更高的列表格式
 const viewMode = ref<ViewMode>((localStorage.getItem(VIEW_KEY) as ViewMode | null) ?? 'list')
 watch(viewMode, (v) => localStorage.setItem(VIEW_KEY, v))
+
+// --- 最近搜索历史（最多保留 8 条，跨会话持久化） ---
+const RECENT_KEY = 'funflix.recentSearches'
+const MAX_RECENT = 8
+function loadRecent(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]')
+    return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string').slice(0, MAX_RECENT) : []
+  } catch {
+    return []
+  }
+}
+const recentSearches = ref<string[]>(loadRecent())
+function saveRecent(term: string) {
+  const cleaned = term.trim()
+  if (cleaned.length < 2) return
+  const next = [cleaned, ...recentSearches.value.filter((t) => t !== cleaned)].slice(0, MAX_RECENT)
+  recentSearches.value = next
+  localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+}
+function removeRecent(term: string) {
+  recentSearches.value = recentSearches.value.filter((t) => t !== term)
+  localStorage.setItem(RECENT_KEY, JSON.stringify(recentSearches.value))
+}
+function clearRecent() {
+  recentSearches.value = []
+  localStorage.removeItem(RECENT_KEY)
+}
+
+// --- 回到顶部按钮 ---
+const showBackTop = ref(false)
+function onScroll() {
+  showBackTop.value = window.scrollY > 400
+}
+function scrollToTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+const SORT_OPTIONS: { label: string; value: WorkSort }[] = [
+  { label: '最新入库', value: 'latest' },
+  { label: '资源最多', value: 'resources' },
+  { label: '有效最多', value: 'valid' },
+]
+
+const QUALITY_OPTIONS: { label: string; value: Quality }[] = (
+  ['4k', '1080p', '720p', 'sd'] as Quality[]
+).map((value) => ({ label: QUALITY_LABEL[value], value }))
 
 const route = useRoute()
 const router = useRouter()
 
+const searchRef = ref<InputInst | null>(null)
 const keyword = ref('')
 const mediaType = ref<MediaType | null>(null)
 const year = ref<number | null>(null)
 const validOnly = ref(false)
 const provider = ref<Provider | null>(null)
+const quality = ref<Quality | null>(null)
+const tag = ref<string | null>(null)
+const sort = ref<WorkSort>('latest')
+const popularTags = ref<PopularTag[]>([])
 
 const TYPE_OPTIONS = Object.keys(MEDIA_TYPE_LABEL) as MediaType[]
 
-/** 非影视类型（小说/漫画/其他）在筛选栏里淡一档，提示它们不在默认结果里。 */
 function isNonVideo(t: MediaType): boolean {
   return NON_VIDEO_MEDIA_TYPES.includes(t)
 }
 
-// 解构出来才能在模板里自动解包 —— 对象里的 ref 不会被模板 unwrap
 const { items, total, page, size, loading, error, refresh, goto, reload, setSize } = usePagedList(
-  (p, s) =>
-    api.listWorks({
-      keyword: keyword.value.trim(),
-      media_type: mediaType.value,
-      year: year.value,
-      valid_only: validOnly.value,
-      provider: provider.value,
-      page: p,
-      size: s,
-    }),
-  // 30 能被网格常见的列数（2/3/5/6/10）整除，配合下面加宽的卡片最小宽度，
-  // 常见屏宽下更容易凑出整行，减少最后一行只剩几个、看着缺角的情况
+  (p, s, signal) =>
+    api.listWorks(
+      {
+        keyword: keyword.value.trim(),
+        media_type: mediaType.value,
+        year: year.value,
+        valid_only: validOnly.value,
+        provider: provider.value,
+        quality: quality.value,
+        tag: tag.value,
+        sort: sort.value,
+        page: p,
+        size: s,
+      },
+      signal,
+    ),
   30,
 )
 
@@ -69,11 +131,19 @@ function selectType(t: MediaType | null) {
   mediaType.value = mediaType.value === t ? null : t
 }
 
-// --- 筛选条件与地址栏同步 ---------------------------------------------------
-// 不同步的话：点进详情再返回，筛选和页码全丢；搜索结果也没法发给别人。
+function selectTag(name: string) {
+  tag.value = tag.value === name ? null : name
+}
 
-/** 正在把地址栏的值灌进 ref，此时不要反向再写一次地址栏。 */
+const hasCustomActiveTag = computed(
+  () => Boolean(tag.value) && !popularTags.value.some((t) => t.name === tag.value),
+)
+
 let applyingFromUrl = false
+
+function parseSort(raw: unknown): WorkSort {
+  return raw === 'resources' || raw === 'valid' ? raw : 'latest'
+}
 
 function readFromUrl() {
   applyingFromUrl = true
@@ -83,15 +153,16 @@ function readFromUrl() {
   year.value = q.year ? Number(q.year) || null : null
   validOnly.value = q.valid === '1'
   provider.value = typeof q.provider === 'string' ? (q.provider as Provider) : null
+  quality.value = typeof q.quality === 'string' ? (q.quality as Quality) : null
+  tag.value = typeof q.tag === 'string' ? q.tag : null
+  sort.value = parseSort(q.sort)
   if (Number(q.size) > 0) size.value = Number(q.size)
   page.value = Number(q.page) > 0 ? Number(q.page) : 1
-  // 等这一轮的 watch 都跑完再解除，否则灌值本身会触发回写
   void nextTick(() => {
     applyingFromUrl = false
   })
 }
 
-/** 当前筛选状态对应的 query。写地址栏和判断「这次变化是不是我们自己写的」都用它。 */
 function buildQuery(): Record<string, string> {
   const q: Record<string, string> = {}
   if (keyword.value.trim()) q.q = keyword.value.trim()
@@ -99,6 +170,9 @@ function buildQuery(): Record<string, string> {
   if (year.value) q.year = String(year.value)
   if (validOnly.value) q.valid = '1'
   if (provider.value) q.provider = provider.value
+  if (quality.value) q.quality = quality.value
+  if (tag.value) q.tag = tag.value
+  if (sort.value !== 'latest') q.sort = sort.value
   if (size.value !== 30) q.size = String(size.value)
   if (page.value > 1) q.page = String(page.value)
   return q
@@ -113,36 +187,39 @@ function serialize(q: Record<string, unknown>): string {
 }
 
 function writeToUrl() {
-  // replace 而不是 push：每敲一个字都塞一条历史记录的话，返回键就没法用了
   void router.replace({ query: buildQuery() })
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined
-
-/** 防抖计时期间为 true：敲字时给个反馈，不然用户会以为没反应而重复操作。 */
 const debouncing = ref(false)
 
-/** 改了筛选条件：回到第一页，写地址栏，重新取数。 */
 function applyFilters(delay: number) {
   if (applyingFromUrl) return
   clearTimeout(timer)
   if (delay > 0) debouncing.value = true
   timer = setTimeout(() => {
     debouncing.value = false
+    if (keyword.value.trim()) saveRecent(keyword.value)
     page.value = 1
     writeToUrl()
     reload()
   }, delay)
 }
 
-/** 是否有任何筛选条件在生效，用来区分「搜不到」与「库里本来就没数据」两种空状态。 */
+function isValidYearInput(v: number | null): boolean {
+  return v === null || (Number.isInteger(v) && v >= 1888 && v <= 2100)
+}
+
 const hasActiveFilters = computed(
   () =>
     keyword.value.trim() !== '' ||
     mediaType.value !== null ||
     year.value !== null ||
     validOnly.value ||
-    provider.value !== null,
+    provider.value !== null ||
+    quality.value !== null ||
+    tag.value !== null ||
+    sort.value !== 'latest',
 )
 
 function clearFilters() {
@@ -154,17 +231,23 @@ function clearFilters() {
   year.value = null
   validOnly.value = false
   provider.value = null
+  quality.value = null
+  tag.value = null
+  sort.value = 'latest'
   page.value = 1
-  void router.replace({ query: {} })
+  void router.replace({ query: size.value !== 30 ? { size: String(size.value) } : {} })
   void refresh()
   void nextTick(() => {
     applyingFromUrl = false
   })
 }
 
-// 输入框按键触发，要防抖；下拉与勾选是离散动作，立即生效
-watch([keyword, year], () => applyFilters(300))
-watch([mediaType, validOnly, provider], () => applyFilters(0))
+watch(keyword, () => applyFilters(300))
+watch(year, (val) => {
+  // 正在输入 1~3 位数字时不提前发无效请求，等输满 4 位有效年份或清空再查
+  if (isValidYearInput(val)) applyFilters(300)
+})
+watch([mediaType, validOnly, provider, quality, tag, sort], () => applyFilters(0))
 
 function changePage(next: number) {
   goto(next)
@@ -176,9 +259,22 @@ function changeSize(next: number) {
   writeToUrl()
 }
 
-// 浏览器前进/后退会改 query 但不重建组件，要据此回灌并重新取数。
-// 但 writeToUrl 自己也会触发这个 watch —— 只靠标志位很难覆盖异步的 replace，
-// 干脆比较地址栏与当前状态：一致就说明这次变化是我们写的，已经取过数了。
+// 全局快捷键 `/` 或 `Cmd/Ctrl + K` 快速聚焦搜索框
+function onKeydown(e: KeyboardEvent) {
+  const target = e.target as HTMLElement | null
+  const inInput =
+    target?.tagName === 'INPUT' ||
+    target?.tagName === 'TEXTAREA' ||
+    target?.isContentEditable === true
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    searchRef.value?.focus()
+  } else if (e.key === '/' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault()
+    searchRef.value?.focus()
+  }
+}
+
 watch(
   () => route.query,
   () => {
@@ -192,6 +288,22 @@ watch(
 onMounted(() => {
   readFromUrl()
   void refresh()
+  void api
+    .popularTags(16)
+    .then((tags) => {
+      popularTags.value = tags
+    })
+    .catch(() => {
+      // 热门标签非核心路径，加载失败静默降级
+    })
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('scroll', onScroll, { passive: true })
+})
+
+onUnmounted(() => {
+  clearTimeout(timer)
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('scroll', onScroll)
 })
 </script>
 
@@ -201,14 +313,22 @@ onMounted(() => {
     <div class="toolbar">
       <div class="toolbar-top">
         <n-input
+          ref="searchRef"
           v-model:value="keyword"
           clearable
-          placeholder="搜索剧名或别名"
+          size="large"
+          placeholder="搜索剧名、原名或别名"
           :input-props="{ 'aria-label': '搜索作品' }"
           class="search"
+          @keydown.esc="keyword ? (keyword = '') : searchRef?.blur()"
         >
-          <template #prefix><n-icon :depth="3"><SearchOutline /></n-icon></template>
-          <template v-if="debouncing" #suffix><n-spin :size="14" /></template>
+          <template #prefix>
+            <n-icon :depth="3"><SearchOutline /></n-icon>
+          </template>
+          <template #suffix>
+            <n-spin v-if="debouncing" :size="14" />
+            <kbd v-else-if="!keyword" class="kbd-hint" aria-hidden="true">⌘K</kbd>
+          </template>
         </n-input>
 
         <n-button-group class="view-switch">
@@ -230,9 +350,32 @@ onMounted(() => {
         </n-button-group>
       </div>
 
+      <div v-if="recentSearches.length > 0 && !keyword" class="recent-row" aria-label="最近搜索">
+        <span class="recent-label">
+          <n-icon :size="13"><TimeOutline /></n-icon>
+          最近搜索
+        </span>
+        <button
+          v-for="term in recentSearches"
+          :key="term"
+          type="button"
+          class="recent-chip"
+          @click="keyword = term"
+        >
+          <span>{{ term }}</span>
+          <span
+            class="recent-del"
+            role="button"
+            aria-label="删除该历史记录"
+            @click.stop="removeRecent(term)"
+          >
+            ×
+          </span>
+        </button>
+        <button type="button" class="recent-clear" @click="clearRecent">清空</button>
+      </div>
+
       <div class="filters" role="group" aria-label="作品筛选">
-        <!-- 不选类型时后端只返回影视，所以这颗胶囊叫「全部影视」而不是「全部」——
-             小说/漫画要点对应的胶囊才查得到（见 api/types.ts 的 MediaType） -->
         <div class="pills" role="group" aria-label="作品类型">
           <button
             type="button"
@@ -249,7 +392,9 @@ onMounted(() => {
             type="button"
             class="pill"
             :class="{ active: mediaType === t, 'pill-alt': isNonVideo(t) }"
-            :style="mediaType === t ? { background: MEDIA_TYPE_COLOR[t], borderColor: MEDIA_TYPE_COLOR[t] } : {}"
+            :style="
+              mediaType === t ? { background: MEDIA_TYPE_COLOR[t], borderColor: MEDIA_TYPE_COLOR[t] } : {}
+            "
             :aria-pressed="mediaType === t"
             @click="selectType(t)"
           >
@@ -275,12 +420,66 @@ onMounted(() => {
           aria-label="网盘来源"
           class="provider-select"
         />
+        <n-select
+          v-model:value="quality"
+          :options="QUALITY_OPTIONS"
+          clearable
+          placeholder="全部画质"
+          aria-label="画质筛选"
+          class="quality-select"
+        />
+        <n-select
+          v-model:value="sort"
+          :options="SORT_OPTIONS"
+          aria-label="排序方式"
+          class="sort-select"
+        />
         <n-checkbox v-model:checked="validOnly">只看有可用资源</n-checkbox>
-        <n-button v-if="hasActiveFilters" text size="small" class="clear-filters" @click="clearFilters">
+        <n-button
+          v-if="hasActiveFilters"
+          text
+          size="small"
+          class="clear-filters"
+          @click="clearFilters"
+        >
           <template #icon><n-icon><CloseCircleOutline /></n-icon></template>
           清除筛选
         </n-button>
-        <n-text depth="3" class="total" aria-live="polite">共 {{ total }} 部</n-text>
+        <n-text depth="3" class="total" aria-live="polite">
+          共 {{ total.toLocaleString('zh-CN') }} 部
+        </n-text>
+      </div>
+
+      <div
+        v-if="popularTags.length > 0 || hasCustomActiveTag"
+        class="tags-row"
+        role="group"
+        aria-label="热门标签"
+      >
+        <span class="recent-label">
+          <n-icon :size="13"><PricetagOutline /></n-icon>
+          热门标签
+        </span>
+        <button
+          v-if="hasCustomActiveTag && tag"
+          type="button"
+          class="tag-chip active"
+          :aria-pressed="true"
+          @click="tag = null"
+        >
+          {{ tag }} ×
+        </button>
+        <button
+          v-for="t in popularTags"
+          :key="t.id"
+          type="button"
+          class="tag-chip"
+          :class="{ active: tag === t.name }"
+          :aria-pressed="tag === t.name"
+          @click="selectTag(t.name)"
+        >
+          {{ t.name }}
+        </button>
       </div>
     </div>
 
@@ -291,12 +490,12 @@ onMounted(() => {
       </div>
     </n-alert>
 
-    <!-- 首屏（还没有任何数据可显示）用骨架屏，比整页转圈更快出内容感；
-         换页/改筛选时列表里已经有旧数据，走下面的 n-spin 蒙层就够了 -->
     <div
       v-if="loading && items.length === 0 && !error"
       class="mt"
-      :class="viewMode === 'list' ? 'skeleton-list' : ['grid', viewMode === 'card-sm' ? 'grid-sm' : 'grid-lg']"
+      :class="
+        viewMode === 'list' ? 'skeleton-list' : ['grid', viewMode === 'card-sm' ? 'grid-sm' : 'grid-lg']
+      "
     >
       <template v-if="viewMode === 'list'">
         <div v-for="i in SKELETON_COUNT" :key="i" class="skeleton-row">
@@ -307,13 +506,21 @@ onMounted(() => {
           </div>
         </div>
       </template>
-      <n-skeleton v-for="i in SKELETON_COUNT" v-else :key="i" class="skeleton-poster" :sharp="false" />
+      <n-skeleton
+        v-for="i in SKELETON_COUNT"
+        v-else
+        :key="i"
+        class="skeleton-poster"
+        :sharp="false"
+      />
     </div>
 
     <n-spin v-else-if="!error" :show="loading">
       <n-empty
         v-if="!loading && items.length === 0"
-        :description="hasActiveFilters ? '没有匹配的作品，换个关键词或筛选条件试试' : '库里还没有作品'"
+        :description="
+          hasActiveFilters ? '没有匹配的作品，换个关键词或筛选条件试试' : '库里还没有作品'
+        "
         class="mt-lg"
       >
         <template v-if="isAdmin && !hasActiveFilters" #extra>
@@ -341,6 +548,19 @@ onMounted(() => {
       @update:page="changePage"
       @update:page-size="changeSize"
     />
+
+    <transition name="fade">
+      <n-button
+        v-if="showBackTop"
+        circle
+        type="primary"
+        class="back-top"
+        aria-label="回到顶部"
+        @click="scrollToTop"
+      >
+        <template #icon><n-icon><ArrowUpOutline /></n-icon></template>
+      </n-button>
+    </transition>
   </div>
 </template>
 
@@ -349,6 +569,11 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm), var(--rim-highlight);
 }
 .toolbar-top {
   display: flex;
@@ -361,13 +586,85 @@ onMounted(() => {
 }
 .search {
   flex: 1;
-  max-width: 420px;
+  max-width: 520px;
+}
+.kbd-hint {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 11px;
+  opacity: 0.55;
+  border: 1px solid var(--border-hover);
+  background: var(--surface-2);
+}
+.recent-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.recent-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.55;
+  margin-right: 2px;
+}
+.recent-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.82;
+  transition: opacity 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+.recent-chip:hover {
+  opacity: 1;
+  border-color: var(--border-hover);
+}
+.recent-del {
+  opacity: 0.55;
+  font-size: 13px;
+  line-height: 1;
+}
+.recent-del:hover {
+  opacity: 1;
+}
+.recent-clear {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  opacity: 0.48;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.recent-clear:hover {
+  opacity: 0.9;
+  color: var(--focus-ring);
+}
+.back-top {
+  position: fixed;
+  right: 24px;
+  bottom: 28px;
+  z-index: 15;
+  box-shadow: 0 8px 24px var(--accent-glow);
 }
 .filters {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px 12px;
 }
 .pills {
   display: flex;
@@ -375,24 +672,29 @@ onMounted(() => {
   gap: 8px;
 }
 .pill {
+  flex: none;
   appearance: none;
-  border: 1px solid rgba(128, 128, 128, 0.28);
+  border: 1px solid var(--border-subtle);
   background: transparent;
   color: inherit;
   font: inherit;
   font-size: 13px;
-  padding: 5px 14px;
+  padding: 5px 13px;
   border-radius: 999px;
   cursor: pointer;
-  opacity: 0.75;
-  transition: opacity 0.15s var(--ease), transform 0.15s var(--ease), background 0.15s var(--ease);
+  opacity: 0.78;
+  transition:
+    opacity 0.15s var(--ease),
+    transform 0.15s var(--ease),
+    background 0.15s var(--ease),
+    border-color 0.15s var(--ease);
 }
 .pill:hover {
   opacity: 1;
+  border-color: var(--border-hover);
 }
-/* 非影视类型：默认结果里没有它们，淡一档 + 虚线边框，视觉上就是「另一类」 */
 .pill-alt {
-  opacity: 0.5;
+  opacity: 0.52;
   border-style: dashed;
 }
 .pill-alt:hover {
@@ -403,19 +705,65 @@ onMounted(() => {
   color: #fff;
   border-style: solid;
   border-color: transparent;
-  background: var(--n-primary-color, #6d5ef8);
+  background: var(--focus-ring);
 }
 .year-input {
-  width: 110px;
+  width: 100px;
 }
 .provider-select {
-  width: 150px;
+  width: 136px;
+}
+.quality-select {
+  width: 112px;
+}
+.sort-select {
+  width: 124px;
+}
+.tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  padding-top: 2px;
+  border-top: 1px dashed var(--border-subtle);
+}
+.tag-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.78;
+  transition:
+    opacity 0.15s var(--ease),
+    border-color 0.15s var(--ease),
+    background 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+.tag-chip:hover {
+  opacity: 1;
+  border-color: var(--border-hover);
+}
+.tag-chip.active {
+  opacity: 1;
+  color: var(--focus-ring);
+  background: var(--accent-soft);
+  border-color: var(--focus-ring);
+  font-weight: 500;
 }
 .clear-filters {
   flex: none;
 }
 .total {
   margin-left: auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .mt {
   margin-top: 20px;
@@ -432,8 +780,6 @@ onMounted(() => {
 .grid {
   display: grid;
 }
-/* 190px 起步比原来的 160px 宽一点，常见屏宽下落在 5/6/10 这类跟默认
-   每页 30 条能整除的列数上，减少最后一行只剩零星几个的情况 */
 .grid-lg {
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 18px;
@@ -488,6 +834,26 @@ onMounted(() => {
   }
 }
 
+@media (max-width: 640px) {
+  .toolbar {
+    padding: 12px;
+  }
+  .kbd-hint {
+    display: none;
+  }
+  /* 窄屏单行横向滑动类型胶囊，避免筛选栏把首屏内容顶到屏幕下方 */
+  .pills {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .pills::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @media (max-width: 480px) {
   .toolbar-top {
     align-items: stretch;
@@ -498,16 +864,15 @@ onMounted(() => {
   .filters {
     gap: 10px;
   }
-  .pills {
-    width: 100%;
-  }
   .pill {
-    min-height: 44px;
-    padding-inline: 13px;
+    min-height: 38px;
+    padding-inline: 12px;
   }
   .year-input,
-  .provider-select {
-    flex: 1 1 130px;
+  .provider-select,
+  .quality-select,
+  .sort-select {
+    flex: 1 1 110px;
     width: auto;
     min-width: 0;
   }

@@ -1,18 +1,23 @@
 <script setup lang="ts">
 import { RefreshOutline, ShieldCheckmarkOutline } from '@vicons/ionicons5'
 import { useMessage } from 'naive-ui'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { api } from '@/api/client'
-import type { PipelineStats, Provider, ProviderVerifyReport } from '@/api/types'
+import type { Provider, ProviderLimiterStatus } from '@/api/types'
+import OperationBar from '@/components/OperationBar.vue'
+import { notifyJobsChanged } from '@/composables/useJobsSignal'
+import { useOperationQueue } from '@/composables/useOperationQueue'
 import { PROVIDER_COLOR, PROVIDER_LABEL } from '@/utils/display'
 
 const message = useMessage()
-const stats = ref<PipelineStats | null>(null)
+const breakdown = ref<Record<string, Record<string, number>>>({})
 const checkableProviders = ref(new Set<Provider>())
+const limiterStatus = ref<Record<string, ProviderLimiterStatus>>({})
 const capability = ref<'checkable' | 'unsupported' | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
+const unmounted = ref(false)
 
 interface ProviderRow {
   provider: Provider
@@ -24,11 +29,11 @@ interface ProviderRow {
   other: number
   validRate: number | null
   checkable: boolean
+  limiter: ProviderLimiterStatus | null
 }
 
 const rows = computed<ProviderRow[]>(() => {
-  const breakdown = stats.value?.resource_by_provider_check ?? {}
-  return Object.entries(breakdown)
+  return Object.entries(breakdown.value)
     .map(([key, buckets]) => {
       const provider = key as Provider
       const concluded = (buckets.valid ?? 0) + (buckets.invalid ?? 0)
@@ -42,6 +47,7 @@ const rows = computed<ProviderRow[]>(() => {
         other: buckets.other ?? 0,
         validRate: concluded > 0 ? Math.round(((buckets.valid ?? 0) / concluded) * 100) : null,
         checkable: checkableProviders.value.has(provider),
+        limiter: limiterStatus.value[provider] ?? null,
       }
     })
     .sort((a, b) => b.total - a.total)
@@ -53,13 +59,19 @@ const filteredRows = computed(() => {
   return rows.value.filter((row) => row.checkable === checkable)
 })
 
-async function refresh(): Promise<void> {
+async function refresh(forceRefresh = false): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [nextStats, checkable] = await Promise.all([api.getStats(), api.checkableProviders()])
-    stats.value = nextStats
+    // 走轻量化单查询接口 /stats/providers，并同步拉取实时限流/熔断状态
+    const [nextBreakdown, checkable, statusMap] = await Promise.all([
+      api.getProviderStats(forceRefresh),
+      api.checkableProviders(),
+      api.providerLimiterStatus().catch(() => ({})),
+    ])
+    breakdown.value = nextBreakdown
     checkableProviders.value = new Set(checkable)
+    limiterStatus.value = statusMap
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -67,7 +79,6 @@ async function refresh(): Promise<void> {
   }
 }
 
-// --- 当前表格多选：不支持校验的网盘不可选 ---
 const selectedProviders = ref<Provider[]>([])
 const selectedRows = computed(() => {
   const selected = new Set(selectedProviders.value)
@@ -87,22 +98,16 @@ const partlySelected = computed(
 
 function toggleSelected(provider: Provider, checked: boolean): void {
   const selected = new Set(selectedProviders.value)
-  if (checked) {
-    selected.add(provider)
-  } else {
-    selected.delete(provider)
-  }
+  if (checked) selected.add(provider)
+  else selected.delete(provider)
   selectedProviders.value = [...selected]
 }
 
 function toggleAll(checked: boolean): void {
   const selected = new Set(selectedProviders.value)
   for (const row of selectableRows.value) {
-    if (checked) {
-      selected.add(row.provider)
-    } else {
-      selected.delete(row.provider)
-    }
+    if (checked) selected.add(row.provider)
+    else selected.delete(row.provider)
   }
   selectedProviders.value = [...selected]
 }
@@ -111,50 +116,53 @@ watch(capability, () => {
   selectedProviders.value = []
 })
 
-// --- 手动校验队列：不同网盘最多四路并发 ---
-const operationQueue: ProviderRow[] = []
-const pendingProviders = ref(new Set<Provider>())
-const queuedOperations = ref(0)
-const runningOperations = ref(0)
-
-function describe(report: ProviderVerifyReport): string {
-  return report.claimed === 0
-    ? '没有可校验资源'
-    : `校验 ${report.claimed} 条，成功 ${report.succeeded}，失败 ${report.failed}`
+async function waitForJob(jobId: string): Promise<string | undefined> {
+  for (;;) {
+    if (unmounted.value) return undefined
+    const job = await api.getJob(jobId)
+    if (job.status === 'succeeded') return job.summary ?? undefined
+    if (job.status === 'failed') throw new Error(job.error ?? '校验失败')
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
 }
+
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+const {
+  queuedCount: queuedOperations,
+  runningCount: runningOperations,
+  hasPending,
+  enqueue,
+  cancelQueued,
+} = useOperationQueue({
+  onSuccess: (task, detail) => {
+    message.success(`${task.targetLabel}：${detail ?? '校验完成'}`)
+  },
+  onError: (task, err) => {
+    message.error(
+      `${task.targetLabel}：校验失败，${err instanceof Error ? err.message : String(err)}`,
+    )
+  },
+  onSettled: (_task, ok) => {
+    if (ok && !unmounted.value) {
+      clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(() => void refresh(true), 350)
+    }
+  },
+})
 
 function queueVerify(row: ProviderRow): boolean {
-  if (!row.checkable || pendingProviders.value.has(row.provider)) return false
-  operationQueue.push(row)
-  pendingProviders.value = new Set(pendingProviders.value).add(row.provider)
-  queuedOperations.value = operationQueue.length
-  drainQueue()
-  return true
-}
-
-function drainQueue(): void {
-  while (runningOperations.value < 4) {
-    const row = operationQueue.shift()
-    if (!row) return
-    queuedOperations.value = operationQueue.length
-    runningOperations.value += 1
-    void executeVerify(row)
-  }
-}
-
-async function executeVerify(row: ProviderRow): Promise<void> {
-  try {
-    const report = await api.verifyProvider(row.provider)
-    message.success(`${row.label}：${describe(report)}`)
-  } catch (e) {
-    message.error(`${row.label}：校验失败，${e instanceof Error ? e.message : String(e)}`)
-  } finally {
-    const pending = new Set(pendingProviders.value)
-    pending.delete(row.provider)
-    pendingProviders.value = pending
-    runningOperations.value -= 1
-    drainQueue()
-  }
+  if (!row.checkable) return false
+  return enqueue({
+    key: row.provider,
+    targetKey: row.provider,
+    label: '校验',
+    targetLabel: row.label,
+    run: async () => {
+      const job = await api.submitVerifyJob(row.provider)
+      notifyJobsChanged()
+      return waitForJob(job.id)
+    },
+  })
 }
 
 function queueSelected(): void {
@@ -163,16 +171,16 @@ function queueSelected(): void {
   message.info(added > 0 ? `已加入 ${added} 个校验操作` : '所选网盘已在队列中')
 }
 
-function cancelQueuedOperations(): void {
-  const canceled = operationQueue.splice(0)
-  const pending = new Set(pendingProviders.value)
-  for (const row of canceled) pending.delete(row.provider)
-  pendingProviders.value = pending
-  queuedOperations.value = 0
-  message.info(`已取消 ${canceled.length} 个等待操作`)
+function handleCancelQueued(): void {
+  const count = cancelQueued()
+  message.info(`已取消 ${count} 个等待操作`)
 }
 
-onMounted(() => void refresh())
+onMounted(() => void refresh(false))
+onUnmounted(() => {
+  unmounted.value = true
+  clearTimeout(refreshTimer)
+})
 </script>
 
 <template>
@@ -182,7 +190,7 @@ onMounted(() => void refresh())
         <n-icon size="22" color="#18a058"><ShieldCheckmarkOutline /></n-icon>
         <n-h2 class="title">网盘管理</n-h2>
       </n-space>
-      <n-button size="small" :loading="loading" @click="refresh">
+      <n-button size="small" :loading="loading" @click="refresh(true)">
         <template #icon><n-icon><RefreshOutline /></n-icon></template>
         刷新
       </n-button>
@@ -200,39 +208,23 @@ onMounted(() => void refresh())
           placeholder="全部校验能力"
           style="width: 160px"
         />
-        <n-text depth="3">共 {{ filteredRows.length }} 个网盘</n-text>
+        <n-text depth="3" class="number">共 {{ filteredRows.length }} 个网盘</n-text>
       </n-space>
     </n-card>
 
     <n-alert v-if="error" type="error" class="mb">{{ error }}</n-alert>
 
-    <div
-      v-if="selectedRows.length > 0 || runningOperations + queuedOperations > 0"
-      class="operation-bar"
+    <OperationBar
+      :selected-count="selectedRows.length"
+      :running-count="runningOperations"
+      :queued-count="queuedOperations"
+      cancel-label="取消所有等待中的校验"
+      @cancel="handleCancelQueued"
     >
-      <n-space v-if="selectedRows.length > 0" align="center" :size="8">
-        <n-text>已选 {{ selectedRows.length }} 个</n-text>
+      <template #actions>
         <n-button size="tiny" @click="queueSelected">校验</n-button>
-      </n-space>
-      <n-space
-        v-if="runningOperations + queuedOperations > 0"
-        align="center"
-        :size="8"
-        class="queue-status"
-      >
-        <n-text depth="3" role="status" aria-live="polite">
-          执行中 {{ runningOperations }}，等待 {{ queuedOperations }}
-        </n-text>
-        <n-button
-          size="tiny"
-          :disabled="queuedOperations === 0"
-          aria-label="取消所有等待中的校验"
-          @click="cancelQueuedOperations"
-        >
-          取消
-        </n-button>
-      </n-space>
-    </div>
+      </template>
+    </OperationBar>
 
     <n-spin :show="loading" class="table-scroll">
       <n-empty
@@ -260,6 +252,7 @@ onMounted(() => void refresh())
             <th>其他</th>
             <th>有效率</th>
             <th>校验能力</th>
+            <th>限流 / 熔断</th>
             <th>操作</th>
           </tr>
         </thead>
@@ -289,16 +282,33 @@ onMounted(() => void refresh())
                 {{ row.label }}
               </span>
             </td>
-            <td class="number">{{ row.total }}</td>
-            <td class="number status-valid">{{ row.valid }}</td>
-            <td class="number">{{ row.unchecked }}</td>
-            <td class="number status-invalid">{{ row.invalid }}</td>
-            <td class="number">{{ row.other }}</td>
+            <td class="number">{{ row.total.toLocaleString('zh-CN') }}</td>
+            <td class="number status-valid">{{ row.valid.toLocaleString('zh-CN') }}</td>
+            <td class="number">{{ row.unchecked.toLocaleString('zh-CN') }}</td>
+            <td class="number status-invalid">{{ row.invalid.toLocaleString('zh-CN') }}</td>
+            <td class="number">{{ row.other.toLocaleString('zh-CN') }}</td>
             <td class="number">{{ row.validRate === null ? '—' : `${row.validRate}%` }}</td>
             <td>
               <n-tag size="small" :type="row.checkable ? 'success' : 'default'">
                 {{ row.checkable ? '支持' : '不支持' }}
               </n-tag>
+            </td>
+            <td>
+              <template v-if="row.checkable && row.limiter">
+                <n-tag v-if="row.limiter.circuit_remaining > 0" size="small" type="error" :bordered="false">
+                  熔断 {{ Math.ceil(row.limiter.circuit_remaining) }}s
+                </n-tag>
+                <n-tooltip v-else-if="row.limiter.factor > 1.05">
+                  <template #trigger>
+                    <n-tag size="small" type="warning" :bordered="false">
+                      降速 {{ row.limiter.factor.toFixed(1) }}×
+                    </n-tag>
+                  </template>
+                  当前间隔 {{ row.limiter.current_interval }}s（基准 {{ row.limiter.base_interval }}s）
+                </n-tooltip>
+                <n-tag v-else size="small" type="success" :bordered="false">正常</n-tag>
+              </template>
+              <n-text v-else depth="3">—</n-text>
             </td>
             <td>
               <n-tooltip :disabled="row.checkable">
@@ -307,7 +317,7 @@ onMounted(() => void refresh())
                     <n-button
                       size="tiny"
                       :disabled="!row.checkable"
-                      :loading="pendingProviders.has(row.provider)"
+                      :loading="hasPending(row.provider)"
                       :aria-label="`校验 ${row.label}`"
                       @click="queueVerify(row)"
                     >
@@ -342,10 +352,10 @@ onMounted(() => void refresh())
   min-width: 900px;
 }
 :deep(tbody tr:nth-child(even)) {
-  background: rgba(128, 128, 128, 0.05);
+  background: var(--surface-2);
 }
 :deep(tbody tr.row-selected) {
-  background: color-mix(in srgb, var(--n-color-target, #6d5ef8) 8%, transparent);
+  background: var(--accent-soft);
 }
 :deep(tbody tr.row-unsupported .provider-name) {
   color: #9095a3;
@@ -375,27 +385,5 @@ onMounted(() => void refresh())
 }
 .status-invalid {
   color: #d03050;
-}
-.operation-bar {
-  min-height: 44px;
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border: 1px solid var(--n-border-color, rgba(128, 128, 128, 0.24));
-  border-radius: 4px;
-}
-.queue-status {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 640px) {
-  .operation-bar {
-    align-items: flex-start;
-    flex-direction: column;
-  }
 }
 </style>

@@ -13,8 +13,10 @@ declare module 'vue' {
   export interface GlobalComponents {
     AppShell: typeof import('./src/components/AppShell.vue')['default']
     BreakdownList: typeof import('./src/components/BreakdownList.vue')['default']
+    JobsDrawer: typeof import('./src/components/JobsDrawer.vue')['default']
     MediaListRow: typeof import('./src/components/MediaListRow.vue')['default']
     NAlert: typeof import('naive-ui')['NAlert']
+    NBadge: typeof import('naive-ui')['NBadge']
     NButton: typeof import('naive-ui')['NButton']
     NButtonGroup: typeof import('naive-ui')['NButtonGroup']
     NCard: typeof import('naive-ui')['NCard']
@@ -58,6 +60,7 @@ declare module 'vue' {
     NTag: typeof import('naive-ui')['NTag']
     NText: typeof import('naive-ui')['NText']
     NTooltip: typeof import('naive-ui')['NTooltip']
+    OperationBar: typeof import('./src/components/OperationBar.vue')['default']
     PosterCard: typeof import('./src/components/PosterCard.vue')['default']
     ResourceTable: typeof import('./src/components/ResourceTable.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']

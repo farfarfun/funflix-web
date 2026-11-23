@@ -1,20 +1,25 @@
 /** 后端接口调用。用原生 fetch，不引第三方 HTTP 库。 */
 
 import type {
+  AdminJob,
   AuthConfig,
   CollectReport,
   MediaDetail,
   Page,
   ParseReport,
   PipelineStats,
+  PopularTag,
   Provider,
+  ProviderLimiterStatus,
   ProviderVerifyReport,
   RawDocument,
   RawDocumentSummary,
   Resource,
+  ResourceDetail,
   Source,
   User,
   WorkDetail,
+  WorkSort,
   WorkSummary,
 } from './types'
 
@@ -97,6 +102,9 @@ export interface WorkQuery extends Params {
   year?: number | null
   valid_only?: boolean
   provider?: string | null
+  quality?: string | null
+  tag?: string | null
+  sort?: WorkSort
   page?: number
   size?: number
 }
@@ -120,18 +128,44 @@ export const api = {
   // --- 作品 ---
   // 列表与详情的主体都是 Work（一部剧，季是子层）。`/media/{id}` 留着是**季级**
   // 详情：某一季的资源太多、作品详情页给的那一把不够看时才用得上。
-  listWorks: (params: WorkQuery) => request<Page<WorkSummary>>('/works', { params }),
+  listWorks: (params: WorkQuery, signal?: AbortSignal) =>
+    request<Page<WorkSummary>>('/works', { params, signal }),
+  popularTags: (limit = 20) => request<PopularTag[]>('/works/tags', { params: { limit } }),
   getWork: (id: string) => request<WorkDetail>(`/works/${id}`),
+  relatedWorks: (id: string, limit = 8) =>
+    request<WorkSummary[]>(`/works/${id}/related`, { params: { limit } }),
   getMedia: (id: string) => request<MediaDetail>(`/media/${id}`),
 
   // --- 资源 ---
-  listResources: (params: Params) => request<Page<Resource>>('/resources', { params }),
+  listResources: (params: Params, signal?: AbortSignal) =>
+    request<Page<Resource>>('/resources', { params, signal }),
+  getResource: (id: string) => request<ResourceDetail>(`/resources/${id}`),
+  recheckResource: (id: string) =>
+    request<ResourceDetail>(`/resources/${id}/recheck`, { method: 'POST' }),
   checkableProviders: () => request<Provider[]>('/resources/providers/checkable'),
+  providerLimiterStatus: () =>
+    request<Record<string, ProviderLimiterStatus>>('/resources/providers/status'),
   verifyProvider: (provider: Provider) =>
     request<ProviderVerifyReport>(`/resources/providers/${provider}/verify`, { method: 'POST' }),
 
   // --- 统计 ---
-  getStats: () => request<PipelineStats>('/stats'),
+  getStats: (refresh = false) =>
+    request<PipelineStats>('/stats', { params: refresh ? { refresh: true } : undefined }),
+  getProviderStats: (refresh = false) =>
+    request<Record<string, Record<string, number>>>('/stats/providers', {
+      params: refresh ? { refresh: true } : undefined,
+    }),
+
+  // --- 异步运维任务 ---
+  listJobs: () => request<AdminJob[]>('/jobs'),
+  getJob: (id: string) => request<AdminJob>(`/jobs/${id}`),
+  clearFinishedJobs: () => request<{ cleared: number }>('/jobs', { method: 'DELETE' }),
+  submitCollectJob: (sourceId: string) =>
+    request<AdminJob>(`/jobs/sources/${sourceId}/collect`, { method: 'POST' }),
+  submitParseJob: (sourceId: string) =>
+    request<AdminJob>(`/jobs/sources/${sourceId}/parse`, { method: 'POST' }),
+  submitVerifyJob: (provider: Provider) =>
+    request<AdminJob>(`/jobs/providers/${provider}/verify`, { method: 'POST' }),
 
   // --- 采集源 ---
   listSources: (params?: Params) => request<Page<Source>>('/sources', { params }),
@@ -150,8 +184,10 @@ export const api = {
   parseSource: (id: string) => request<ParseReport>(`/sources/${id}/parse`, { method: 'POST' }),
 
   // --- 原始文本 ---
-  listRaw: (params: Params) => request<Page<RawDocumentSummary>>('/raw', { params }),
+  listRaw: (params: Params, signal?: AbortSignal) =>
+    request<Page<RawDocumentSummary>>('/raw', { params, signal }),
   getRaw: (id: string) => request<RawDocument>(`/raw/${id}`),
   createRaw: (payload: Record<string, unknown>) =>
     request<unknown>('/raw', { method: 'POST', body: JSON.stringify(payload) }),
+  reparseRaw: (id: string) => request<RawDocument>(`/raw/${id}/reparse`, { method: 'POST' }),
 }

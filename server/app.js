@@ -26,8 +26,15 @@ export function createServer(opts = {}) {
   const staticHandler = createStaticHandler(staticDir, WEB_PREFIX)
   const proxyHandler = createProxyHandler(backendBaseUrl)
 
-  return http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://internal')
+  const server = http.createServer((req, res) => {
+    let url
+    try {
+      url = new URL(req.url ?? '/', 'http://internal')
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Bad Request')
+      return
+    }
 
     if (url.pathname === '/') {
       res.writeHead(302, { Location: `${WEB_PREFIX}/` })
@@ -35,12 +42,20 @@ export function createServer(opts = {}) {
       return
     }
 
-    if (url.pathname.startsWith('/api') || url.pathname === '/healthz') {
+    if (
+      url.pathname === '/api' ||
+      url.pathname.startsWith('/api/') ||
+      url.pathname === '/healthz' ||
+      url.pathname === '/docs' ||
+      url.pathname.startsWith('/docs/') ||
+      url.pathname === '/redoc' ||
+      url.pathname === '/openapi.json'
+    ) {
       proxyHandler(req, res)
       return
     }
 
-    if (url.pathname.startsWith(WEB_PREFIX)) {
+    if (url.pathname === WEB_PREFIX || url.pathname.startsWith(`${WEB_PREFIX}/`)) {
       staticHandler(req, res)
       return
     }
@@ -48,6 +63,9 @@ export function createServer(opts = {}) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
     res.end('Not Found')
   })
+
+  server.on('close', () => proxyHandler.close?.())
+  return server
 }
 
 /**

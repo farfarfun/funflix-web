@@ -28,6 +28,21 @@ export type MediaType =
 
 export type Quality = '4k' | '1080p' | '720p' | 'sd' | 'unknown'
 
+export type WorkSort = 'latest' | 'resources' | 'valid'
+
+export interface AdminJob {
+  id: string
+  kind: 'collect' | 'parse' | 'verify'
+  target: string
+  target_label?: string | null
+  status: 'queued' | 'running' | 'succeeded' | 'failed'
+  summary: string | null
+  error: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
 export type Provider =
   | 'quark'
   | 'uc'
@@ -76,6 +91,10 @@ export interface Tag {
   name: string
 }
 
+export interface PopularTag extends Tag {
+  media_count: number
+}
+
 export interface Resource {
   id: string
   provider: Provider
@@ -85,11 +104,29 @@ export interface Resource {
   quality: Quality
   episode_info: string | null
   size_bytes: number | null
+  sharer_name?: string | null
   check_status: CheckStatus
   last_checked_at: string | null
   first_seen_at: string
   last_seen_at: string
   seen_count: number
+}
+
+export interface LinkCheck {
+  id: string
+  provider: Provider
+  share_id: string
+  url: string
+  checked_at: string
+  status: CheckStatus
+  http_code: number | null
+  probe: string | null
+  detail: string | null
+  latency_ms: number | null
+}
+
+export interface ResourceDetail extends Resource {
+  recent_checks: LinkCheck[]
 }
 
 export interface ProviderVerifyReport {
@@ -99,6 +136,13 @@ export interface ProviderVerifyReport {
   failed: number
   reclaimed: number
   abandoned: number
+}
+
+export interface ProviderLimiterStatus {
+  base_interval: number
+  current_interval: number
+  factor: number
+  circuit_remaining: number
 }
 
 export interface MediaSummary {
@@ -265,6 +309,10 @@ export interface PipelineStats {
   raw_by_status: Record<string, number>
   extraction_total: number
   extraction_by_model: Record<string, number>
+  extraction_input_tokens?: number
+  extraction_output_tokens?: number
+  work_total?: number
+  work_by_type?: Record<string, number>
   media_total: number
   media_by_type: Record<string, number>
   resource_total: number
