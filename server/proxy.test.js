@@ -94,4 +94,49 @@ describe('createProxyHandler', () => {
     expect(res.body).not.toContain('token')
     expect(res.body).not.toContain('private')
   })
+
+  it('剥离 hop-by-hop 请求头并拼接非根 backend.pathname', async () => {
+    let seenHeaders
+    let seenPath
+    backend = createServer((req, res) => {
+      seenHeaders = req.headers
+      seenPath = req.url
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        Connection: 'x-resp-hop',
+        'x-resp-hop': 'strip-resp',
+        'Keep-Alive': 'timeout=999',
+      })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    const backendPort = await listen(backend)
+
+    frontend = createServer(createProxyHandler(`http://127.0.0.1:${backendPort}/prefix`))
+    const frontendPort = await listen(frontend)
+
+    const res = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: frontendPort,
+          path: '/api/v1/health',
+          method: 'GET',
+          headers: { Connection: 'x-custom-hop', 'x-custom-hop': 'strip-me', 'x-keep': 'yes' },
+        },
+        (r) => {
+          const chunks = []
+          r.on('data', (c) => chunks.push(c))
+          r.on('end', () => resolve({ status: r.statusCode, headers: r.headers }))
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+    expect(res.status).toBe(200)
+    expect(seenPath).toBe('/prefix/api/v1/health')
+    expect(seenHeaders['x-custom-hop']).toBeUndefined()
+    expect(seenHeaders['x-keep']).toBe('yes')
+    expect(res.headers['x-resp-hop']).toBeUndefined()
+    expect(res.headers['keep-alive']).not.toBe('timeout=999')
+  })
 })

@@ -55,4 +55,14 @@ describe('loadConfig', () => {
     writeFileSync(file, 'host: 127.0.0.1')
     expect(() => loadConfig(file, true)).toThrow('不支持的配置文件类型')
   })
+
+  it('解析 .toml 行内注释并校验非法端口', () => {
+    const okFile = path.join(dir, 'inline.toml')
+    writeFileSync(okFile, 'host = "127.0.0.1" # listen\nport = 8820 # default\n')
+    expect(loadConfig(okFile, true)).toEqual({ host: '127.0.0.1', port: 8820 })
+
+    const badFile = path.join(dir, 'bad-port.toml')
+    writeFileSync(badFile, 'port = "abc"\n')
+    expect(() => loadConfig(badFile, true)).toThrow('port 无效')
+  })
 })

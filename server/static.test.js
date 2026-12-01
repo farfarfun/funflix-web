@@ -192,5 +192,11 @@ describe('createStaticHandler', () => {
     expect(brRes.status).toBe(200)
     expect(brRes.headers['content-encoding']).toBe('br')
     expect(brRes.size).toBeLessThan(bigHtml.length)
+    expect(brRes.headers.etag).toContain('-br')
+    expect(brRes.headers.vary).toBe('Accept-Encoding')
+
+    const notFound = await rawRequest('/web/assets/nope.js')
+    expect(notFound.status).toBe(404)
+    expect(notFound.headers['x-content-type-options']).toBe('nosniff')
   })
 })

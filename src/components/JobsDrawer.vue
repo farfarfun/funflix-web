@@ -13,7 +13,9 @@ const emit = defineEmits<{ 'update:show': [value: boolean]; activeCount: [count:
 const jobs = ref<AdminJob[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
-let pollTimer: ReturnType<typeof setInterval> | undefined
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+let inflightController: AbortController | null = null
+let disposed = false
 
 const KIND_LABEL: Record<AdminJob['kind'], string> = {
   collect: '采集',
@@ -74,57 +76,91 @@ function durationText(job: AdminJob): string {
 }
 
 async function refresh(silent = false) {
+  if (disposed) return
+  inflightController?.abort()
+  const controller = new AbortController()
+  inflightController = controller
   if (!silent) loading.value = true
   error.value = null
   try {
-    jobs.value = await api.listJobs()
+    const data = await api.listJobs(controller.signal)
+    if (disposed || inflightController !== controller) return
+    jobs.value = data
   } catch (e) {
+    if (disposed || (e instanceof DOMException && e.name === 'AbortError')) return
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    if (!silent) loading.value = false
+    if (inflightController === controller) {
+      inflightController = null
+      if (!silent) loading.value = false
+    }
   }
 }
 
 function stopPoll() {
   if (pollTimer !== undefined) {
-    clearInterval(pollTimer)
+    clearTimeout(pollTimer)
     pollTimer = undefined
   }
 }
 
-function syncPoll() {
+function scheduleNextPoll() {
   stopPoll()
-  if (props.show) {
-    pollTimer = setInterval(() => void refresh(true), 2500)
-  } else if (activeCount.value > 0) {
-    // 抽屉关闭但仍有活跃任务时低频轮询，确保顶栏红点徽标实时归零
-    pollTimer = setInterval(() => void refresh(true), 4000)
+  if (disposed || document.hidden) return
+  // 只在存在活跃任务时自动轮询：抽屉打开 2.5s 刷新一次，抽屉收起 4s 刷新一次用于更新徽标
+  if (activeCount.value === 0) return
+  const delay = props.show ? 2500 : 4000
+  pollTimer = setTimeout(() => {
+    void refresh(true).finally(() => scheduleNextPoll())
+  }, delay)
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopPoll()
+  } else if (activeCount.value > 0 || props.show) {
+    void refresh(true).finally(() => scheduleNextPoll())
   }
 }
 
 watch(
   () => props.show,
   (open) => {
-    if (open) void refresh(false)
-    syncPoll()
+    if (open) {
+      void refresh(false).finally(() => scheduleNextPoll())
+    } else {
+      scheduleNextPoll()
+    }
   },
 )
 
-watch(activeCount, () => syncPoll())
+watch(activeCount, () => scheduleNextPoll())
 
 watch(jobsSignal, () => {
-  void refresh(true).then(() => syncPoll())
+  void refresh(true).finally(() => scheduleNextPoll())
 })
 
 onMounted(() => {
-  void refresh(true).then(() => syncPoll())
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  void refresh(true).finally(() => scheduleNextPoll())
 })
 
-onUnmounted(stopPoll)
+onUnmounted(() => {
+  disposed = true
+  stopPoll()
+  inflightController?.abort()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+})
 </script>
 
 <template>
-  <n-drawer :show="show" placement="right" :width="420" @update:show="(v: boolean) => emit('update:show', v)">
+  <n-drawer
+    :show="show"
+    placement="right"
+    :width="420"
+    style="max-width: 100vw"
+    @update:show="(v: boolean) => emit('update:show', v)"
+  >
     <n-drawer-content closable :native-scrollbar="false">
       <template #header>
         <n-space align="center" justify="space-between" style="width: 100%">
@@ -148,7 +184,12 @@ onUnmounted(stopPoll)
         </n-space>
       </template>
 
-      <n-alert v-if="error" type="error" style="margin-bottom: 12px">{{ error }}</n-alert>
+      <n-alert v-if="error" type="error" style="margin-bottom: 12px">
+        <n-space align="center" justify="space-between">
+          <span>{{ error }}</span>
+          <n-button size="tiny" secondary @click="refresh(false)">重试</n-button>
+        </n-space>
+      </n-alert>
 
       <n-empty v-if="!loading && jobs.length === 0" description="暂无后台任务记录" style="padding: 48px 0" />
 

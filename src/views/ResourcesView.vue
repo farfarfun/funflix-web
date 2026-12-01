@@ -16,6 +16,7 @@ import {
   fromNow,
   PROVIDER_LABEL,
   QUALITY_LABEL,
+  safeHref,
   toOptions,
 } from '@/utils/display'
 
@@ -26,24 +27,20 @@ const message = useMessage()
 const QUALITY_OPTIONS: { label: string; value: Quality }[] = (
   ['4k', '1080p', '720p', 'sd', 'unknown'] as Quality[]
 ).map((value) => ({ label: QUALITY_LABEL[value], value }))
+const PROVIDER_OPTIONS = toOptions(PROVIDER_LABEL)
+const CHECK_STATUS_OPTIONS = toOptions(CHECK_STATUS_LABEL)
 
-const provider = ref<Provider | null>(
-  typeof route.query.provider === 'string' && route.query.provider in PROVIDER_LABEL
-    ? (route.query.provider as Provider)
-    : null,
-)
-const checkStatus = ref<CheckStatus | null>(
-  typeof route.query.check_status === 'string' && route.query.check_status in CHECK_STATUS_LABEL
-    ? (route.query.check_status as CheckStatus)
-    : null,
-)
-const quality = ref<Quality | null>(
-  typeof route.query.quality === 'string' && route.query.quality in QUALITY_LABEL
-    ? (route.query.quality as Quality)
-    : null,
-)
-const keyword = ref(typeof route.query.q === 'string' ? route.query.q : '')
-const orphanOnly = ref(route.query.orphan_only === '1')
+function parsePosInt(raw: unknown, min: number, max: number): number | null {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= min && n <= max ? n : null
+}
+
+const provider = ref<Provider | null>(null)
+const checkStatus = ref<CheckStatus | null>(null)
+const quality = ref<Quality | null>(null)
+const keyword = ref('')
+const orphanOnly = ref(false)
 
 const { items, total, page, size, loading, error, refresh, goto, reload, setSize } = usePagedList(
   (p, s, signal) =>
@@ -62,29 +59,80 @@ const { items, total, page, size, loading, error, refresh, goto, reload, setSize
   30,
 )
 
-function syncUrl() {
+let syncingFromUrl = false
+
+function readFromUrl() {
+  syncingFromUrl = true
+  const q = route.query
+  provider.value =
+    typeof q.provider === 'string' && q.provider in PROVIDER_LABEL ? (q.provider as Provider) : null
+  checkStatus.value =
+    typeof q.check_status === 'string' && q.check_status in CHECK_STATUS_LABEL
+      ? (q.check_status as CheckStatus)
+      : null
+  quality.value =
+    typeof q.quality === 'string' && q.quality in QUALITY_LABEL ? (q.quality as Quality) : null
+  keyword.value = typeof q.q === 'string' ? q.q : ''
+  orphanOnly.value = q.orphan_only === '1'
+  size.value = parsePosInt(q.size, 1, 200) ?? 30
+  page.value = parsePosInt(q.page, 1, 100000) ?? 1
+  syncingFromUrl = false
+}
+
+function buildQuery(): Record<string, string> {
   const q: Record<string, string> = {}
   if (provider.value) q.provider = provider.value
   if (checkStatus.value) q.check_status = checkStatus.value
   if (quality.value) q.quality = quality.value
   if (keyword.value.trim()) q.q = keyword.value.trim()
   if (orphanOnly.value) q.orphan_only = '1'
-  void router.replace({ query: q })
+  if (size.value !== 30) q.size = String(size.value)
+  if (page.value > 1) q.page = String(page.value)
+  return q
+}
+
+function syncUrl() {
+  void router.replace({ query: buildQuery() })
+}
+
+function changePage(next: number) {
+  goto(next)
+  syncUrl()
+}
+
+function changeSize(next: number) {
+  setSize(next)
+  syncUrl()
 }
 
 let kwTimer: ReturnType<typeof setTimeout> | undefined
 watch([provider, checkStatus, quality, orphanOnly], () => {
+  if (syncingFromUrl) return
+  page.value = 1
   syncUrl()
   reload()
 })
 watch(keyword, () => {
+  if (syncingFromUrl) return
   clearTimeout(kwTimer)
   kwTimer = setTimeout(() => {
+    page.value = 1
     syncUrl()
     reload()
   }, 300)
 })
-onMounted(() => void refresh())
+watch(
+  () => route.query,
+  () => {
+    const cur = JSON.stringify(buildQuery())
+    readFromUrl()
+    if (JSON.stringify(buildQuery()) !== cur) void refresh()
+  },
+)
+onMounted(() => {
+  readFromUrl()
+  void refresh()
+})
 onUnmounted(() => clearTimeout(kwTimer))
 
 // --- 校验历史抽屉与单条立即复查 ---
@@ -142,16 +190,18 @@ async function recheckResource(resource: Resource) {
       <n-space align="center" :size="12" wrap>
         <n-select
           v-model:value="provider"
-          :options="toOptions(PROVIDER_LABEL)"
+          :options="PROVIDER_OPTIONS"
           clearable
           placeholder="全部网盘"
+          aria-label="按网盘筛选"
           style="width: 140px"
         />
         <n-select
           v-model:value="checkStatus"
-          :options="toOptions(CHECK_STATUS_LABEL)"
+          :options="CHECK_STATUS_OPTIONS"
           clearable
           placeholder="全部校验状态"
+          aria-label="按校验状态筛选"
           style="width: 155px"
         />
         <n-select
@@ -159,12 +209,14 @@ async function recheckResource(resource: Resource) {
           :options="QUALITY_OPTIONS"
           clearable
           placeholder="全部画质"
+          aria-label="按画质筛选"
           style="width: 118px"
         />
         <n-input
           v-model:value="keyword"
           clearable
           placeholder="搜索链接或原始标题"
+          :input-props="{ 'aria-label': '搜索链接或原始标题' }"
           style="width: 210px"
         />
         <n-checkbox v-model:checked="orphanOnly">仅看未归属</n-checkbox>
@@ -176,7 +228,12 @@ async function recheckResource(resource: Resource) {
       </n-space>
     </n-card>
 
-    <n-alert v-if="error" type="error" class="mt">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" class="mt">
+      <n-space align="center" justify="space-between">
+        <span>{{ error }}</span>
+        <n-button size="tiny" secondary @click="refresh">重试</n-button>
+      </n-space>
+    </n-alert>
 
     <div class="mt">
       <ResourceTable
@@ -198,11 +255,11 @@ async function recheckResource(resource: Resource) {
       show-quick-jumper
       show-size-picker
       :page-sizes="[15, 30, 60, 100]"
-      @update:page="goto"
-      @update:page-size="setSize"
+      @update:page="changePage"
+      @update:page-size="changeSize"
     />
 
-    <n-drawer v-model:show="showDrawer" placement="right" :width="460">
+    <n-drawer v-model:show="showDrawer" placement="right" :width="460" style="max-width: 100vw">
       <n-drawer-content closable :native-scrollbar="false">
         <template #header>
           <n-space align="center" justify="space-between" style="width: 100%">
@@ -237,14 +294,16 @@ async function recheckResource(resource: Resource) {
               </n-descriptions-item>
               <n-descriptions-item label="链接">
                 <n-button
+                  v-if="safeHref(detail.url)"
                   text
                   tag="a"
-                  :href="detail.url"
+                  :href="safeHref(detail.url)"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
                   {{ detail.url }}
                 </n-button>
+                <span v-else>{{ detail.url }}</span>
               </n-descriptions-item>
             </n-descriptions>
 

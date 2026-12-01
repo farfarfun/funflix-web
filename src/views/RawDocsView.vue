@@ -12,6 +12,7 @@ import {
   fromNow,
   PARSE_STATUS_LABEL,
   PARSE_STATUS_TYPE,
+  safeHref,
   shortId,
   SOURCE_TYPE_LABEL,
   toOptions,
@@ -21,17 +22,18 @@ const route = useRoute()
 const router = useRouter()
 const message = useMessage()
 
-const parseStatus = ref<ParseStatus | null>(
-  typeof route.query.parse_status === 'string' && route.query.parse_status in PARSE_STATUS_LABEL
-    ? (route.query.parse_status as ParseStatus)
-    : null,
-)
-const sourceType = ref<SourceType | null>(
-  typeof route.query.source_type === 'string' && route.query.source_type in SOURCE_TYPE_LABEL
-    ? (route.query.source_type as SourceType)
-    : null,
-)
-const sourceName = ref(typeof route.query.source_name === 'string' ? route.query.source_name : '')
+const PARSE_STATUS_OPTIONS = toOptions(PARSE_STATUS_LABEL)
+const SOURCE_TYPE_OPTIONS = toOptions(SOURCE_TYPE_LABEL)
+
+function parsePosInt(raw: unknown, min: number, max: number): number | null {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= min && n <= max ? n : null
+}
+
+const parseStatus = ref<ParseStatus | null>(null)
+const sourceType = ref<SourceType | null>(null)
+const sourceName = ref('')
 
 const { items, total, page, size, loading, error, refresh, goto, reload, setSize } = usePagedList(
   (p, s, signal) =>
@@ -48,27 +50,77 @@ const { items, total, page, size, loading, error, refresh, goto, reload, setSize
   20,
 )
 
-function syncUrl() {
+let syncingFromUrl = false
+
+function readFromUrl() {
+  syncingFromUrl = true
+  const q = route.query
+  parseStatus.value =
+    typeof q.parse_status === 'string' && q.parse_status in PARSE_STATUS_LABEL
+      ? (q.parse_status as ParseStatus)
+      : null
+  sourceType.value =
+    typeof q.source_type === 'string' && q.source_type in SOURCE_TYPE_LABEL
+      ? (q.source_type as SourceType)
+      : null
+  sourceName.value = typeof q.source_name === 'string' ? q.source_name : ''
+  size.value = parsePosInt(q.size, 1, 200) ?? 20
+  page.value = parsePosInt(q.page, 1, 100000) ?? 1
+  syncingFromUrl = false
+}
+
+function buildQuery(): Record<string, string> {
   const q: Record<string, string> = {}
   if (parseStatus.value) q.parse_status = parseStatus.value
   if (sourceType.value) q.source_type = sourceType.value
   if (sourceName.value.trim()) q.source_name = sourceName.value.trim()
-  void router.replace({ query: q })
+  if (size.value !== 20) q.size = String(size.value)
+  if (page.value > 1) q.page = String(page.value)
+  return q
+}
+
+function syncUrl() {
+  void router.replace({ query: buildQuery() })
+}
+
+function changePage(next: number) {
+  goto(next)
+  syncUrl()
+}
+
+function changeSize(next: number) {
+  setSize(next)
+  syncUrl()
 }
 
 let nameTimer: ReturnType<typeof setTimeout> | undefined
 watch([parseStatus, sourceType], () => {
+  if (syncingFromUrl) return
+  page.value = 1
   syncUrl()
   reload()
 })
 watch(sourceName, () => {
+  if (syncingFromUrl) return
   clearTimeout(nameTimer)
   nameTimer = setTimeout(() => {
+    page.value = 1
     syncUrl()
     reload()
   }, 300)
 })
-onMounted(() => void refresh())
+watch(
+  () => route.query,
+  () => {
+    const cur = JSON.stringify(buildQuery())
+    readFromUrl()
+    if (JSON.stringify(buildQuery()) !== cur) void refresh()
+  },
+)
+onMounted(() => {
+  readFromUrl()
+  void refresh()
+})
 onUnmounted(() => clearTimeout(nameTimer))
 
 async function copyContent(text: string) {
@@ -179,29 +231,37 @@ async function submitCreate() {
       <n-space align="center" :size="12" wrap>
         <n-select
           v-model:value="parseStatus"
-          :options="toOptions(PARSE_STATUS_LABEL)"
+          :options="PARSE_STATUS_OPTIONS"
           clearable
           placeholder="全部解析状态"
+          aria-label="按解析状态筛选"
           style="width: 155px"
         />
         <n-select
           v-model:value="sourceType"
-          :options="toOptions(SOURCE_TYPE_LABEL)"
+          :options="SOURCE_TYPE_OPTIONS"
           clearable
           placeholder="全部来源类型"
+          aria-label="按来源类型筛选"
           style="width: 165px"
         />
         <n-input
           v-model:value="sourceName"
           clearable
           placeholder="搜索来源名称"
+          :input-props="{ 'aria-label': '搜索来源名称' }"
           style="width: 200px"
         />
         <n-text depth="3" class="num">共 {{ total.toLocaleString('zh-CN') }} 条</n-text>
       </n-space>
     </n-card>
 
-    <n-alert v-if="error" type="error" class="mt">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" class="mt">
+      <n-space align="center" justify="space-between">
+        <span>{{ error }}</span>
+        <n-button size="tiny" secondary @click="refresh">重试</n-button>
+      </n-space>
+    </n-alert>
 
     <n-spin :show="loading" class="table-scroll">
       <n-empty v-if="!loading && items.length === 0" description="没有原始文本" class="empty" />
@@ -261,8 +321,8 @@ async function submitCreate() {
       show-quick-jumper
       show-size-picker
       :page-sizes="[10, 20, 50, 100]"
-      @update:page="goto"
-      @update:page-size="setSize"
+      @update:page="changePage"
+      @update:page-size="changeSize"
     />
 
     <n-modal
@@ -306,10 +366,10 @@ async function submitCreate() {
             </n-descriptions-item>
             <n-descriptions-item label="原帖">
               <n-button
-                v-if="detail.source_url"
+                v-if="safeHref(detail.source_url)"
                 text
                 tag="a"
-                :href="detail.source_url"
+                :href="safeHref(detail.source_url)"
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -341,7 +401,8 @@ async function submitCreate() {
         <n-space :size="12" wrap style="margin-bottom: 12px">
           <n-select
             v-model:value="newSourceType"
-            :options="toOptions(SOURCE_TYPE_LABEL)"
+            :options="SOURCE_TYPE_OPTIONS"
+            aria-label="录入来源类型"
             style="width: 170px"
           />
           <n-input
@@ -394,5 +455,11 @@ async function submitCreate() {
 .pager {
   margin-top: 20px;
   justify-content: center;
+}
+@media (max-width: 640px) {
+  :deep(.n-descriptions-table-row) {
+    display: flex;
+    flex-direction: column;
+  }
 }
 </style>

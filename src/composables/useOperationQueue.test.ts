@@ -73,4 +73,48 @@ describe('useOperationQueue', () => {
     expect(order.indexOf('end:s1:1')).toBeLessThan(order.indexOf('start:s1:2'))
     expect(settled).toHaveBeenCalledTimes(3)
   })
+
+  it('dispose 后取消等待任务且不再触发 onSuccess/onSettled 或继续调度', async () => {
+    const onSuccess = vi.fn()
+    const onSettled = vi.fn()
+    const secondRun = vi.fn(async () => 'should-not-run')
+    const { enqueue, dispose, queuedCount } = useOperationQueue({
+      maxConcurrency: 1,
+      onSuccess,
+      onSettled,
+    })
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    enqueue({
+      key: 'k1',
+      targetKey: 't1',
+      label: '采集',
+      targetLabel: '源1',
+      run: async () => {
+        await gate
+        return 'ok'
+      },
+    })
+    enqueue({
+      key: 'k2',
+      targetKey: 't2',
+      label: '采集',
+      targetLabel: '源2',
+      run: secondRun,
+    })
+    expect(queuedCount.value).toBe(1)
+
+    dispose()
+    expect(queuedCount.value).toBe(0)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(onSettled).not.toHaveBeenCalled()
+    expect(secondRun).not.toHaveBeenCalled()
+  })
 })

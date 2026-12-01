@@ -223,6 +223,31 @@ export function shortId(id: string): string {
   return id.slice(-8)
 }
 
+const SAFE_HTTP_SCHEMES = new Set(['http:', 'https:'])
+const SAFE_P2P_PREFIX_RE = /^(?:magnet:|ed2k:\/\/|thunder:\/\/)/i
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
+/** 校验外链协议，拦截 javascript:/data: 等危险 URI，防存储型 XSS（兼容含 `|` 的 ed2k 链接）。 */
+export function safeHref(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || hasControlChar(trimmed)) return undefined
+  if (SAFE_P2P_PREFIX_RE.test(trimmed)) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    return SAFE_HTTP_SCHEMES.has(parsed.protocol.toLowerCase()) ? trimmed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** 相对时间，列表里比绝对时间好扫。 */
 export function fromNow(iso: string | null): string {
   if (!iso) return '-'

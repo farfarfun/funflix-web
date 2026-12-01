@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatSize, formatTime, fromNow, seasonLabel, shortId, toOptions } from './display'
+import { formatSize, formatTime, fromNow, safeHref, seasonLabel, shortId, toOptions } from './display'
 
 describe('formatSize', () => {
   it('null 或非正数返回占位符', () => {
@@ -55,5 +55,21 @@ describe('seasonLabel', () => {
   it('其余季号照常显示', () => {
     expect(seasonLabel(1)).toBe('第 1 季')
     expect(seasonLabel(12)).toBe('第 12 季')
+  })
+})
+
+describe('safeHref', () => {
+  it('放行 http/https/magnet/ed2k 外链', () => {
+    expect(safeHref('https://pan.quark.cn/s/abc')).toBe('https://pan.quark.cn/s/abc')
+    expect(safeHref('magnet:?xt=urn:btih:123456')).toBe('magnet:?xt=urn:btih:123456')
+    expect(safeHref('ed2k://|file|a.mkv|123|abc|/')).toBe('ed2k://|file|a.mkv|123|abc|/')
+  })
+
+  it('拦截 javascript:/data: 等危险协议防 XSS', () => {
+    expect(safeHref('javascript:alert(1)')).toBeUndefined()
+    expect(safeHref('  JAVASCRIPT:alert(1)')).toBeUndefined()
+    expect(safeHref('data:text/html,<script>alert(1)</script>')).toBeUndefined()
+    expect(safeHref('')).toBeUndefined()
+    expect(safeHref(null)).toBeUndefined()
   })
 })

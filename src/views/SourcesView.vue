@@ -15,7 +15,7 @@ import type { Source, SourceType } from '@/api/types'
 import OperationBar from '@/components/OperationBar.vue'
 import { notifyJobsChanged } from '@/composables/useJobsSignal'
 import { useOperationQueue } from '@/composables/useOperationQueue'
-import { formatTime, fromNow, shortId, SOURCE_TYPE_LABEL, toOptions } from '@/utils/display'
+import { formatTime, fromNow, safeHref, shortId, SOURCE_TYPE_LABEL, toOptions } from '@/utils/display'
 
 const route = useRoute()
 const router = useRouter()
@@ -29,6 +29,7 @@ const enabledOptions: { label: string; value: 'true' | 'false' }[] = [
   { label: '已启用', value: 'true' },
   { label: '已停用', value: 'false' },
 ]
+const SOURCE_TYPE_OPTIONS = toOptions(SOURCE_TYPE_LABEL)
 
 const PAGE_FETCH_SIZE = 200
 const allSources = ref<Source[]>([])
@@ -46,31 +47,44 @@ const size = ref(20)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
+let refreshToken = 0
+let refreshController: AbortController | null = null
+
 async function refresh(): Promise<void> {
+  const token = ++refreshToken
+  refreshController?.abort()
+  const controller = new AbortController()
+  refreshController = controller
   loading.value = true
   error.value = null
   try {
     const collected: Source[] = []
     let p = 1
     for (;;) {
-      const data = await api.listSources({
-        source_type: sourceType.value,
-        enabled: enabledFilter.value === null ? null : enabledFilter.value === 'true',
-        page: p,
-        size: PAGE_FETCH_SIZE,
-      })
+      const data = await api.listSources(
+        {
+          source_type: sourceType.value,
+          enabled: enabledFilter.value === null ? null : enabledFilter.value === 'true',
+          page: p,
+          size: PAGE_FETCH_SIZE,
+        },
+        controller.signal,
+      )
+      if (token !== refreshToken) return
       collected.push(...data.items)
       if (data.items.length === 0 || collected.length >= data.total) break
       p += 1
     }
+    if (token !== refreshToken) return
     allSources.value = collected
     const currentIds = new Set(collected.map((source) => source.id))
     selectedIds.value = selectedIds.value.filter((id) => currentIds.has(id))
   } catch (e) {
+    if (token !== refreshToken || (e instanceof DOMException && e.name === 'AbortError')) return
     error.value = e instanceof Error ? e.message : String(e)
     allSources.value = []
   } finally {
-    loading.value = false
+    if (token === refreshToken) loading.value = false
   }
 }
 
@@ -181,18 +195,24 @@ const pagedItems = computed(() => {
   return sortedItems.value.slice(start, start + size.value)
 })
 
-const selectedIds = ref<string[]>([])
-const selectedSources = computed(() => {
-  const ids = new Set(selectedIds.value)
-  return allSources.value.filter((source) => ids.has(source.id))
+// 删除或筛选导致总页数收缩时，自动回退到最后一页，避免停在空白页
+watch([total, size], () => {
+  const maxPage = Math.max(1, Math.ceil(total.value / size.value))
+  if (page.value > maxPage) page.value = maxPage
 })
+
+const selectedIds = ref<string[]>([])
+const selectedIdSet = computed(() => new Set(selectedIds.value))
+const selectedSources = computed(() =>
+  allSources.value.filter((source) => selectedIdSet.value.has(source.id)),
+)
 const allSelected = computed(
   () =>
     pagedItems.value.length > 0 &&
-    pagedItems.value.every((source) => selectedIds.value.includes(source.id)),
+    pagedItems.value.every((source) => selectedIdSet.value.has(source.id)),
 )
 const partlySelected = computed(
-  () => !allSelected.value && pagedItems.value.some((source) => selectedIds.value.includes(source.id)),
+  () => !allSelected.value && pagedItems.value.some((source) => selectedIdSet.value.has(source.id)),
 )
 
 function toggleSelected(id: string, checked: boolean): void {
@@ -265,6 +285,7 @@ const {
   hasPending: hasPendingKey,
   enqueue,
   cancelQueued,
+  dispose: disposeQueue,
 } = useOperationQueue({
   onSuccess: (task, detail) => {
     message.success(`${task.targetLabel}：${task.label}完成${detail ? `，${detail}` : ''}`)
@@ -501,6 +522,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted.value = true
+  refreshToken += 1
+  refreshController?.abort()
+  disposeQueue()
   clearTimeout(refreshDebounce)
 })
 </script>
@@ -528,9 +552,10 @@ onUnmounted(() => {
       <n-space align="center" :size="12" wrap>
         <n-select
           v-model:value="sourceType"
-          :options="toOptions(SOURCE_TYPE_LABEL)"
+          :options="SOURCE_TYPE_OPTIONS"
           clearable
           placeholder="全部类型"
+          aria-label="按采集源类型筛选"
           style="width: 150px"
         />
         <n-select
@@ -538,6 +563,7 @@ onUnmounted(() => {
           :options="enabledOptions"
           clearable
           placeholder="是否启用"
+          aria-label="按启用状态筛选"
           style="width: 130px"
         />
         <n-checkbox v-model:checked="failingOnly">
@@ -547,7 +573,12 @@ onUnmounted(() => {
       </n-space>
     </n-card>
 
-    <n-alert v-if="error" type="error" class="mb">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" class="mb">
+      <n-space align="center" justify="space-between">
+        <span>{{ error }}</span>
+        <n-button size="tiny" secondary @click="refresh()">重试</n-button>
+      </n-space>
+    </n-alert>
 
     <OperationBar
       :selected-count="selectedSources.length"
@@ -616,12 +647,12 @@ onUnmounted(() => {
             :key="s.id"
             :class="{
               'row-failing': s.consecutive_failures > 0,
-              'row-selected': selectedIds.includes(s.id),
+              'row-selected': selectedIdSet.has(s.id),
             }"
           >
             <td class="select-cell">
               <n-checkbox
-                :checked="selectedIds.includes(s.id)"
+                :checked="selectedIdSet.has(s.id)"
                 :aria-label="`选择 ${sourceLabel(s)}`"
                 @update:checked="(checked: boolean) => toggleSelected(s.id, checked)"
               />
@@ -629,9 +660,17 @@ onUnmounted(() => {
             <td>{{ SOURCE_TYPE_LABEL[s.source_type] ?? s.source_type }}</td>
             <td>
               <div class="source-name-line">
-                <n-button text tag="a" :href="s.url" target="_blank" rel="noopener noreferrer">
+                <n-button
+                  v-if="safeHref(s.url)"
+                  text
+                  tag="a"
+                  :href="safeHref(s.url)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
                   {{ s.title || s.identifier }}
                 </n-button>
+                <span v-else>{{ s.title || s.identifier }}</span>
                 <n-text code class="id-badge" :title="s.id">{{ shortId(s.id) }}</n-text>
               </div>
               <n-text v-if="s.last_error" type="error" class="err" :title="s.last_error">
@@ -753,9 +792,14 @@ onUnmounted(() => {
       :title="`编辑采集源 · ${editingSource ? sourceLabel(editingSource) : ''}`"
       style="max-width: 520px"
     >
-      <n-form label-placement="top" size="small">
+      <n-form label-placement="top" size="small" @submit.prevent="saveEdit">
         <n-form-item label="显示名称">
-          <n-input v-model:value="editTitle" clearable placeholder="留空则展示标识" />
+          <n-input
+            v-model:value="editTitle"
+            clearable
+            placeholder="留空则展示标识"
+            @keyup.enter="saveEdit"
+          />
         </n-form-item>
         <n-space :size="12" style="width: 100%">
           <n-form-item label="采集间隔（秒）" style="flex: 1">
@@ -766,7 +810,12 @@ onUnmounted(() => {
           </n-form-item>
         </n-space>
         <n-form-item label="水位游标（cursor_message_id）" :show-feedback="false">
-          <n-input v-model:value="editCursor" clearable placeholder="留空或回拨以重新采集历史消息" />
+          <n-input
+            v-model:value="editCursor"
+            clearable
+            placeholder="留空或回拨以重新采集历史消息"
+            @keyup.enter="saveEdit"
+          />
         </n-form-item>
       </n-form>
       <template #footer>
