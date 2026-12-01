@@ -1,6 +1,6 @@
 // start/stop/restart/status 生命周期管理，照搬 `scripts/lib/service.sh` 的语义
 // （PID 文件规则、优雅停止不自动 SIGKILL 等），从 bash 移植到 Node。
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -42,13 +42,27 @@ function readPid() {
   return pid > 1 ? pid : null
 }
 
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return err.code === 'EPERM'
+export function processIdentity(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync('/proc/' + pid + '/stat', 'utf8')
+      const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')
+      const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+      return fields[0] !== 'Z' && fields[19] ? boot + ':' + fields[19] : null
+    } catch {
+      return null
+    }
   }
+  const info = spawnSync('ps', ['-p', String(pid), '-o', 'lstart=', '-o', 'command='], {
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C' },
+  })
+  return info.status === 0 ? info.stdout.trim() || null : null
+}
+
+function matchesProcess(pid, meta) {
+  return meta?.pid === pid && Boolean(meta.identity) && processIdentity(pid) === meta.identity
 }
 
 function readMeta() {
@@ -98,7 +112,7 @@ export async function start(opts = {}) {
   const staticDir = opts.staticDir
 
   const existingPid = readPid()
-  if (existingPid && isAlive(existingPid)) {
+  if (existingPid && matchesProcess(existingPid, readMeta())) {
     throw new Error(`已在运行（PID ${existingPid}）。先执行 stop，或改用 restart。`)
   }
   if (existingPid) {
@@ -121,7 +135,13 @@ export async function start(opts = {}) {
   })
   child.unref()
 
+  const identity = processIdentity(child.pid)
+  if (!identity) {
+    child.kill('SIGTERM')
+    throw new Error('无法确认服务进程身份，请检查启动日志。')
+  }
   writeState(child.pid, {
+    identity,
     pid: child.pid,
     host,
     port,
@@ -131,7 +151,7 @@ export async function start(opts = {}) {
 
   await sleep(STARTUP_GRACE_MS)
 
-  if (!isAlive(child.pid)) {
+  if (processIdentity(child.pid) !== identity) {
     clearState()
     throw new Error(`启动失败，进程未存活。最近日志：\n${tailLog(20)}`)
   }
@@ -141,7 +161,8 @@ export async function start(opts = {}) {
 
 export async function stop() {
   const pid = readPid()
-  if (!pid || !isAlive(pid)) {
+  const meta = readMeta()
+  if (!pid || !matchesProcess(pid, meta)) {
     clearState()
     return { stopped: false, message: '未在运行' }
   }
@@ -150,7 +171,7 @@ export async function stop() {
 
   const deadline = Date.now() + STOP_TIMEOUT_MS
   while (Date.now() < deadline) {
-    if (!isAlive(pid)) {
+    if (!matchesProcess(pid, meta)) {
       clearState()
       return { stopped: true, message: `已停止（PID ${pid}）` }
     }
@@ -174,7 +195,7 @@ export function status() {
   const pid = readPid()
   const meta = readMeta()
 
-  if (pid && isAlive(pid)) {
+  if (pid && matchesProcess(pid, meta)) {
     return {
       state: 'running',
       pid,
@@ -186,7 +207,7 @@ export function status() {
   }
 
   if (pid) {
-    return { state: 'stale', pid, message: 'PID 文件存在但进程已不在，下次 start 会自动清理', logFile: logFile() }
+    return { state: 'stale', pid, message: 'PID 文件存在但进程身份已失效，下次 start 会自动清理', logFile: logFile() }
   }
 
   if (meta) {

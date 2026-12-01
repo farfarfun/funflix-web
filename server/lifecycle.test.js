@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { start, status, stop } from './lifecycle.js'
+import { processIdentity, start, status, stop } from './lifecycle.js'
 
 const STATE_DIR_KEY = 'FUNFLIX_WEB_STATE_DIR'
 let dir
@@ -43,8 +43,8 @@ afterEach(async () => {
 
 describe('start() 的重复启动与陈旧 PID 判定', () => {
   it('PID 文件指向真的存活的进程时拒绝重复启动', async () => {
-    // 用测试进程自身的 PID 模拟「还在运行」：kill(pid, 0) 对自己必然成功。
     writeFileSync(pidFile(), String(process.pid))
+    writeFileSync(metaFile(), JSON.stringify({ pid: process.pid, identity: processIdentity(process.pid) }))
     await expect(start({ staticDir: dir })).rejects.toThrow('已在运行')
   })
 
@@ -63,10 +63,18 @@ describe('stop()', () => {
     expect(result).toEqual({ stopped: false, message: '未在运行' })
   })
 
+  it('进程身份不匹配时忽略陈旧记录', async () => {
+    writeFileSync(pidFile(), String(process.pid))
+    writeFileSync(metaFile(), JSON.stringify({ pid: process.pid, identity: 'previous' }))
+    expect((await stop()).stopped).toBe(false)
+    expect(existsSync(pidFile())).toBe(false)
+  })
+
   it('对真实进程发 SIGTERM 并等到它退出才算停止成功', async () => {
     child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
     await new Promise((resolve) => child.once('spawn', resolve))
     writeFileSync(pidFile(), String(child.pid))
+    writeFileSync(metaFile(), JSON.stringify({ pid: child.pid, identity: processIdentity(child.pid) }))
 
     const result = await stop()
     expect(result.stopped).toBe(true)
@@ -94,7 +102,7 @@ describe('status()', () => {
     writeFileSync(pidFile(), String(process.pid))
     writeFileSync(
       metaFile(),
-      JSON.stringify({ pid: process.pid, host: '127.0.0.1', port: 8810, backendBaseUrl: 'http://x' }),
+      JSON.stringify({ pid: process.pid, identity: processIdentity(process.pid), host: '127.0.0.1', port: 8810, backendBaseUrl: 'http://x' }),
     )
     const s = status()
     expect(s).toMatchObject({ state: 'running', pid: process.pid, host: '127.0.0.1', port: 8810 })
