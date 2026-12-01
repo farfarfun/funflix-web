@@ -5,6 +5,7 @@ import {
   CloseCircleOutline,
   GridOutline,
   ListOutline,
+  OptionsOutline,
   PricetagOutline,
   SearchOutline,
   TimeOutline,
@@ -111,10 +112,83 @@ const sort = ref<WorkSort>('latest')
 const popularTags = ref<PopularTag[]>([])
 
 const TYPE_OPTIONS = Object.keys(MEDIA_TYPE_LABEL) as MediaType[]
+const VIDEO_TYPE_OPTIONS = TYPE_OPTIONS.filter((t) => !NON_VIDEO_MEDIA_TYPES.includes(t))
+const NON_VIDEO_TYPE_OPTIONS = TYPE_OPTIONS.filter((t) => NON_VIDEO_MEDIA_TYPES.includes(t))
 
-function isNonVideo(t: MediaType): boolean {
-  return NON_VIDEO_MEDIA_TYPES.includes(t)
+const moreFiltersOpen = ref(false)
+const secondaryFilterCount = computed(() => {
+  let n = 0
+  if (year.value !== null) n += 1
+  if (provider.value !== null) n += 1
+  if (quality.value !== null) n += 1
+  if (mediaType.value !== null && NON_VIDEO_MEDIA_TYPES.includes(mediaType.value)) n += 1
+  return n
+})
+
+interface ActiveFilterChip {
+  key: string
+  label: string
+  clear: () => void
 }
+
+const activeFilterChips = computed<ActiveFilterChip[]>(() => {
+  const chips: ActiveFilterChip[] = []
+  if (mediaType.value !== null) {
+    chips.push({
+      key: 'type',
+      label: `类型：${MEDIA_TYPE_LABEL[mediaType.value]}`,
+      clear: () => {
+        mediaType.value = null
+      },
+    })
+  }
+  if (year.value !== null) {
+    chips.push({
+      key: 'year',
+      label: `年份：${year.value}`,
+      clear: () => {
+        year.value = null
+      },
+    })
+  }
+  if (provider.value !== null) {
+    chips.push({
+      key: 'provider',
+      label: `网盘：${PROVIDER_LABEL[provider.value]}`,
+      clear: () => {
+        provider.value = null
+      },
+    })
+  }
+  if (quality.value !== null) {
+    chips.push({
+      key: 'quality',
+      label: `画质：${QUALITY_LABEL[quality.value]}`,
+      clear: () => {
+        quality.value = null
+      },
+    })
+  }
+  if (tag.value) {
+    chips.push({
+      key: 'tag',
+      label: `标签：${tag.value}`,
+      clear: () => {
+        tag.value = null
+      },
+    })
+  }
+  if (validOnly.value) {
+    chips.push({
+      key: 'valid',
+      label: '只看可用资源',
+      clear: () => {
+        validOnly.value = false
+      },
+    })
+  }
+  return chips
+})
 
 const { items, total, page, size, loading, error, refresh, goto, reload, setSize } = usePagedList(
   (p, s, signal) =>
@@ -308,6 +382,7 @@ watch(
 
 onMounted(() => {
   readFromUrl()
+  if (secondaryFilterCount.value > 0) moreFiltersOpen.value = true
   void refresh()
   void api
     .popularTags(16)
@@ -393,7 +468,7 @@ onUnmounted(() => {
       </div>
 
       <div class="filters" role="group" aria-label="作品筛选">
-        <div class="pills" role="group" aria-label="作品类型">
+        <div class="pills" role="group" aria-label="影视类型">
           <button
             type="button"
             class="pill"
@@ -404,11 +479,11 @@ onUnmounted(() => {
             全部影视
           </button>
           <button
-            v-for="t in TYPE_OPTIONS"
+            v-for="t in VIDEO_TYPE_OPTIONS"
             :key="t"
             type="button"
             class="pill"
-            :class="{ active: mediaType === t, 'pill-alt': isNonVideo(t) }"
+            :class="{ active: mediaType === t }"
             :style="
               mediaType === t ? { background: MEDIA_TYPE_COLOR[t], borderColor: MEDIA_TYPE_COLOR[t] } : {}
             "
@@ -419,13 +494,37 @@ onUnmounted(() => {
           </button>
         </div>
 
+        <n-select
+          v-model:value="sort"
+          :options="SORT_OPTIONS"
+          aria-label="排序方式"
+          class="sort-select"
+        />
+        <n-checkbox v-model:checked="validOnly">只看可用</n-checkbox>
+        <n-button
+          size="small"
+          :type="moreFiltersOpen || secondaryFilterCount > 0 ? 'primary' : 'default'"
+          :secondary="moreFiltersOpen || secondaryFilterCount > 0"
+          :aria-expanded="moreFiltersOpen"
+          @click="moreFiltersOpen = !moreFiltersOpen"
+        >
+          <template #icon><n-icon><OptionsOutline /></n-icon></template>
+          更多筛选
+          <span v-if="secondaryFilterCount > 0" class="filter-badge">{{ secondaryFilterCount }}</span>
+        </n-button>
+        <n-text depth="3" class="total" aria-live="polite">
+          共 {{ total.toLocaleString('zh-CN') }} 部
+        </n-text>
+      </div>
+
+      <div v-if="moreFiltersOpen" class="more-filters" role="group" aria-label="高级筛选">
         <n-input-number
           v-model:value="year"
           clearable
           :show-button="false"
           :min="1888"
           :max="2100"
-          placeholder="年份"
+          placeholder="上映年份"
           :input-props="{ 'aria-label': '上映年份' }"
           class="year-input"
         />
@@ -445,13 +544,36 @@ onUnmounted(() => {
           aria-label="画质筛选"
           class="quality-select"
         />
-        <n-select
-          v-model:value="sort"
-          :options="SORT_OPTIONS"
-          aria-label="排序方式"
-          class="sort-select"
-        />
-        <n-checkbox v-model:checked="validOnly">只看有可用资源</n-checkbox>
+        <div class="non-video-pills" role="group" aria-label="非影视类型">
+          <span class="recent-label">非影视</span>
+          <button
+            v-for="t in NON_VIDEO_TYPE_OPTIONS"
+            :key="t"
+            type="button"
+            class="pill pill-alt"
+            :class="{ active: mediaType === t }"
+            :style="
+              mediaType === t ? { background: MEDIA_TYPE_COLOR[t], borderColor: MEDIA_TYPE_COLOR[t] } : {}
+            "
+            :aria-pressed="mediaType === t"
+            @click="selectType(t)"
+          >
+            {{ MEDIA_TYPE_LABEL[t] }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="activeFilterChips.length > 0" class="active-chips" aria-label="已选筛选条件">
+        <button
+          v-for="chip in activeFilterChips"
+          :key="chip.key"
+          type="button"
+          class="active-chip"
+          @click="chip.clear()"
+        >
+          {{ chip.label }}
+          <span aria-hidden="true">×</span>
+        </button>
         <n-button
           v-if="hasActiveFilters"
           text
@@ -460,11 +582,8 @@ onUnmounted(() => {
           @click="clearFilters"
         >
           <template #icon><n-icon><CloseCircleOutline /></n-icon></template>
-          清除筛选
+          全部清除
         </n-button>
-        <n-text depth="3" class="total" aria-live="polite">
-          共 {{ total.toLocaleString('zh-CN') }} 部
-        </n-text>
       </div>
 
       <div
@@ -751,6 +870,58 @@ onUnmounted(() => {
 }
 .sort-select {
   width: 124px;
+}
+.filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-left: 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--focus-ring);
+}
+.more-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+.non-video-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.active-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-glow);
+  background: var(--accent-soft);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: opacity 0.15s var(--ease);
+}
+.active-chip:hover {
+  opacity: 0.85;
 }
 .tags-row {
   display: flex;

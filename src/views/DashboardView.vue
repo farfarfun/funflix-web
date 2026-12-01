@@ -6,13 +6,16 @@ import {
   CloudUploadOutline,
   DocumentTextOutline,
 } from '@vicons/ionicons5'
+import { useMessage } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
-import type { PipelineStats } from '@/api/types'
+import type { DailyTrendPoint, PipelineStats } from '@/api/types'
 import type { BreakdownRow } from '@/components/BreakdownList.vue'
 import BreakdownList from '@/components/BreakdownList.vue'
+import TrendChart from '@/components/TrendChart.vue'
+import { notifyJobsChanged } from '@/composables/useJobsSignal'
 import {
   CHECK_STATUS_COLOR,
   CHECK_STATUS_LABEL,
@@ -25,10 +28,13 @@ import {
 } from '@/utils/display'
 
 const router = useRouter()
+const message = useMessage()
 
 const stats = ref<PipelineStats | null>(null)
+const trends = ref<DailyTrendPoint[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
+const submittingAction = ref<'enrich' | 'reconcile' | null>(null)
 
 let loadToken = 0
 let loadController: AbortController | null = null
@@ -41,14 +47,41 @@ async function load(forceRefresh = false, silent = false) {
   if (!silent) loading.value = true
   error.value = null
   try {
+    const trendsPromise = api
+      .getDailyTrends(7, forceRefresh, controller.signal)
+      .then((pts) => {
+        if (token === loadToken) trends.value = pts
+      })
+      .catch(() => {
+        // 趋势图非核心路径，老版后端无该接口时静默降级
+      })
     const data = await api.getStats(forceRefresh, controller.signal)
     if (token !== loadToken) return
     stats.value = data
+    void trendsPromise
   } catch (e) {
     if (token !== loadToken || (e instanceof DOMException && e.name === 'AbortError')) return
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     if (token === loadToken && !silent) loading.value = false
+  }
+}
+
+async function triggerMaintenance(kind: 'enrich' | 'reconcile') {
+  submittingAction.value = kind
+  try {
+    if (kind === 'enrich') {
+      await api.submitEnrichJob(50)
+      message.success('已提交 TMDB 热门作品富化任务，可在右上角后台任务查看进度')
+    } else {
+      await api.submitReconcileCountersJob()
+      message.success('已提交冗余计数对账任务，可在右上角后台任务查看进度')
+    }
+    notifyJobsChanged()
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '提交任务失败')
+  } finally {
+    submittingAction.value = null
   }
 }
 
@@ -153,7 +186,23 @@ function drillWorkType(row: BreakdownRow) {
   <div class="page">
     <n-space align="center" justify="space-between" class="head">
       <n-h2 class="title">流水线大盘</n-h2>
-      <n-space align="center" :size="12">
+      <n-space align="center" :size="10">
+        <n-button
+          size="small"
+          secondary
+          :loading="submittingAction === 'reconcile'"
+          @click="triggerMaintenance('reconcile')"
+        >
+          对账计数
+        </n-button>
+        <n-button
+          size="small"
+          secondary
+          :loading="submittingAction === 'enrich'"
+          @click="triggerMaintenance('enrich')"
+        >
+          TMDB 富化
+        </n-button>
         <n-checkbox v-model:checked="autoRefresh">
           自动刷新（{{ AUTO_REFRESH_MS / 1000 }}s）
         </n-checkbox>
@@ -273,6 +322,10 @@ function drillWorkType(row: BreakdownRow) {
             </n-card>
           </n-gi>
         </n-grid>
+
+        <n-card v-if="trends.length > 0" size="small" title="近 7 日流水线趋势" class="mt">
+          <TrendChart :points="trends" />
+        </n-card>
 
         <n-grid :cols="2" :x-gap="12" :y-gap="12" class="mt" item-responsive responsive="screen">
           <n-gi span="2 m:1">

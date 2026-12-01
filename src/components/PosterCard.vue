@@ -34,8 +34,10 @@ const monogram = computed(() => posterMonogram(props.item.title))
       />
       <!-- 无封面时的排版海报：字标水印 + 类型标识，告别单调的空图标占位 -->
       <div v-else class="typo-cover" aria-hidden="true">
-        <span class="typo-chip" :style="{ background: `${MEDIA_TYPE_COLOR[item.media_type]}cc` }">
-          <n-icon :size="12"><component :is="MEDIA_TYPE_ICON[item.media_type]" /></n-icon>
+        <span class="typo-chip">
+          <n-icon :size="12" :color="MEDIA_TYPE_COLOR[item.media_type]">
+            <component :is="MEDIA_TYPE_ICON[item.media_type]" />
+          </n-icon>
           {{ MEDIA_TYPE_LABEL[item.media_type] }}
         </span>
         <span class="typo-monogram">{{ monogram }}</span>
@@ -107,12 +109,14 @@ const monogram = computed(() => posterMonogram(props.item.title))
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  color: #fff;
-  backdrop-filter: blur(6px);
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(10, 12, 20, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
 }
 .typo-monogram {
   position: absolute;

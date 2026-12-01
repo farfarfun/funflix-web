@@ -13,7 +13,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { isAdmin } from '@/api/auth'
 import { api, ApiError } from '@/api/client'
-import type { Resource, SeasonDetail, WorkDetail, WorkSummary } from '@/api/types'
+import type { Provider, Quality, Resource, SeasonDetail, WorkDetail, WorkSummary } from '@/api/types'
 import PosterCard from '@/components/PosterCard.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import { pageHeading } from '@/composables/usePageHeading'
@@ -23,9 +23,11 @@ import {
   MEDIA_TYPE_ICON,
   MEDIA_TYPE_LABEL,
   PROVIDER_LABEL,
+  QUALITY_LABEL,
   seasonLabel,
 } from '@/utils/display'
 import { posterBackdropStyle, posterMonogram } from '@/utils/poster'
+import { storageGet, storageSet } from '@/utils/storage'
 
 const route = useRoute()
 const router = useRouter()
@@ -81,22 +83,59 @@ async function expandSeason(season: SeasonDetail) {
   }
 }
 
-/** 推荐一条最佳可用资源，供 Hero 区一键复制直达。 */
+const PREF_PROVIDER_KEY = 'funflix.preferredProvider'
+const storedPrefProvider = storageGet(PREF_PROVIDER_KEY)
+const preferredProvider = ref<Provider | null>(
+  storedPrefProvider && storedPrefProvider in PROVIDER_LABEL
+    ? (storedPrefProvider as Provider)
+    : null,
+)
+
+function rememberProvider(p: Provider) {
+  preferredProvider.value = p
+  storageSet(PREF_PROVIDER_KEY, p)
+}
+
+const QUALITY_SCORE: Record<Quality, number> = {
+  '4k': 40,
+  '1080p': 30,
+  '720p': 20,
+  sd: 10,
+  unknown: 0,
+}
+
+/** 综合有效性、用户偏好网盘与画质打分，挑选 Hero 区一键复制的最佳推荐资源。 */
 const bestResource = computed<Resource | null>(() => {
   if (!media.value) return null
-  let fallback: Resource | null = null
+  let best: Resource | null = null
+  let bestScore = -1
   for (const s of media.value.seasons) {
     for (const r of s.resources) {
-      if (r.check_status === 'valid') return r
-      if (!fallback && r.check_status !== 'invalid') fallback = r
+      if (r.check_status === 'invalid') continue
+      let score = QUALITY_SCORE[r.quality]
+      if (r.check_status === 'valid') score += 1000
+      else if (r.check_status === 'unchecked' || r.check_status === 'need_password') score += 200
+      if (preferredProvider.value && r.provider === preferredProvider.value) score += 200
+      if (score > bestScore) {
+        bestScore = score
+        best = r
+      }
     }
   }
-  return fallback
+  return best
+})
+
+const bestResourceLabel = computed(() => {
+  const r = bestResource.value
+  if (!r) return ''
+  const qualityPart = r.quality !== 'unknown' ? ` ${QUALITY_LABEL[r.quality]}` : ''
+  return `复制推荐 ${PROVIDER_LABEL[r.provider]}${qualityPart} 链接`
 })
 
 async function copyBestResource() {
   const r = bestResource.value
   if (!r) return
+  rememberProvider(r.provider)
   const text = r.passcode ? `${r.url} 提取码：${r.passcode}` : r.url
   try {
     await navigator.clipboard.writeText(text)
@@ -161,12 +200,8 @@ async function load() {
   related.value = []
   expandedSeasonIds.value = new Set()
   try {
-    const data = await api.getWork(id, controller.signal)
-    if (token !== latestToken) return
-    media.value = data
-    pageHeading.value = data.title
-    document.title = `${data.title} · funflix`
-    void api
+    // 作品详情与相关推荐并行发出，省掉一次串行 RTT；相关推荐失败静默降级
+    const relatedPromise = api
       .relatedWorks(id, 8, controller.signal)
       .then((items) => {
         if (token === latestToken) related.value = items
@@ -174,6 +209,12 @@ async function load() {
       .catch(() => {
         // 相关推荐非核心路径，静默忽略
       })
+    const data = await api.getWork(id, controller.signal)
+    if (token !== latestToken) return
+    media.value = data
+    pageHeading.value = data.title
+    document.title = `${data.title} · funflix`
+    void relatedPromise
   } catch (e) {
     if (token !== latestToken || (e instanceof DOMException && e.name === 'AbortError')) return
     media.value = null
@@ -284,7 +325,7 @@ onUnmounted(() => {
                   @click="copyBestResource"
                 >
                   <template #icon><n-icon><CopyOutline /></n-icon></template>
-                  复制推荐{{ PROVIDER_LABEL[bestResource.provider] }}链接
+                  {{ bestResourceLabel }}
                 </n-button>
                 <a
                   v-for="ext in externalLinks"
@@ -315,7 +356,12 @@ onUnmounted(() => {
               <n-text depth="3" class="count">{{ media.seasons[0]!.resource_count }} 条</n-text>
             </n-space>
           </template>
-          <ResourceTable :key="media.seasons[0]!.id" :resources="media.seasons[0]!.resources" />
+          <ResourceTable
+            :key="media.seasons[0]!.id"
+            :resources="media.seasons[0]!.resources"
+            :preferred-provider="preferredProvider"
+            @copy="(r) => rememberProvider(r.provider)"
+          />
           <div v-if="truncated(media.seasons[0]!)" class="truncated-bar">
             <n-text depth="3" class="truncated">
               当前展示 {{ media.seasons[0]!.resources.length }} / {{ media.seasons[0]!.resource_count }} 条
@@ -354,7 +400,12 @@ onUnmounted(() => {
                   </n-text>
                 </div>
               </template>
-              <ResourceTable :key="s.id" :resources="s.resources" />
+              <ResourceTable
+                :key="s.id"
+                :resources="s.resources"
+                :preferred-provider="preferredProvider"
+                @copy="(r) => rememberProvider(r.provider)"
+              />
               <div v-if="truncated(s)" class="truncated-bar">
                 <n-text depth="3" class="truncated">
                   当前展示 {{ s.resources.length }} / {{ s.resource_count }} 条

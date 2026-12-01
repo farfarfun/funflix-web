@@ -65,4 +65,14 @@ describe('loadConfig', () => {
     writeFileSync(badFile, 'port = "abc"\n')
     expect(() => loadConfig(badFile, true)).toThrow('port 无效')
   })
+
+  it('解析 expose_docs 与 proxy_timeout_ms 并校验非法取值', () => {
+    const okFile = path.join(dir, 'proxy.toml')
+    writeFileSync(okFile, 'expose_docs = true\nproxy_timeout_ms = 30000\n')
+    expect(loadConfig(okFile, true)).toEqual({ exposeDocs: true, proxyTimeoutMs: 30000 })
+
+    const badTimeout = path.join(dir, 'bad-timeout.json')
+    writeFileSync(badTimeout, JSON.stringify({ proxy_timeout_ms: -10 }))
+    expect(() => loadConfig(badTimeout, true)).toThrow('proxy_timeout_ms 无效')
+  })
 })

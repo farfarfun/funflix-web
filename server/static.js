@@ -202,6 +202,14 @@ async function sendFile(res, req, filePath, fileStat, cacheControl, compressCach
 // webPrefix 例如 '/web'；staticDir 是 dist/ 的绝对路径。
 export function createStaticHandler(staticDir, webPrefix) {
   const compressCache = new Map()
+  let cachedStaticDirReal = null
+
+  async function resolveStaticDirReal() {
+    if (cachedStaticDirReal !== null) return cachedStaticDirReal
+    const resolved = await realpath(staticDir)
+    cachedStaticDirReal = resolved
+    return resolved
+  }
 
   return async function handleStatic(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -215,6 +223,7 @@ export function createStaticHandler(staticDir, webPrefix) {
     }
 
     if (!(await frontendReady(staticDir))) {
+      cachedStaticDirReal = null
       res.writeHead(503, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' })
       res.end(BUILD_HINT)
       return
@@ -233,7 +242,7 @@ export function createStaticHandler(staticDir, webPrefix) {
     if (relPath.startsWith('/')) relPath = relPath.slice(1)
     if (relPath === '') relPath = 'index.html'
 
-    const staticDirReal = await realpath(staticDir)
+    const staticDirReal = await resolveStaticDirReal()
     const servedFromAssets = relPath.startsWith(ASSETS_PREFIX)
 
     let target = safeResolve(staticDir, relPath)

@@ -22,9 +22,13 @@ const DEFAULT_STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
 export function createServer(opts = {}) {
   const staticDir = opts.staticDir ?? DEFAULT_STATIC_DIR
   const backendBaseUrl = opts.backendBaseUrl ?? 'http://127.0.0.1:18810'
+  const exposeDocs = Boolean(opts.exposeDocs)
+  const proxyTimeoutMs = opts.proxyTimeoutMs
 
   const staticHandler = createStaticHandler(staticDir, WEB_PREFIX)
-  const proxyHandler = createProxyHandler(backendBaseUrl)
+  const proxyHandler = createProxyHandler(backendBaseUrl, {
+    ...(proxyTimeoutMs !== undefined ? { timeoutMs: proxyTimeoutMs } : {}),
+  })
 
   const server = http.createServer((req, res) => {
     let url
@@ -42,14 +46,17 @@ export function createServer(opts = {}) {
       return
     }
 
-    if (
-      url.pathname === '/api' ||
-      url.pathname.startsWith('/api/') ||
-      url.pathname === '/healthz' ||
+    const isDocsPath =
       url.pathname === '/docs' ||
       url.pathname.startsWith('/docs/') ||
       url.pathname === '/redoc' ||
       url.pathname === '/openapi.json'
+
+    if (
+      url.pathname === '/api' ||
+      url.pathname.startsWith('/api/') ||
+      url.pathname === '/healthz' ||
+      (exposeDocs && isDocsPath)
     ) {
       proxyHandler(req, res)
       return
@@ -88,7 +95,12 @@ export function runServe(opts = {}) {
   const backendBaseUrl = opts.backendBaseUrl ?? 'http://127.0.0.1:18810'
 
   return new Promise((resolve, reject) => {
-    const server = createServer({ staticDir: opts.staticDir, backendBaseUrl })
+    const server = createServer({
+      staticDir: opts.staticDir,
+      backendBaseUrl,
+      exposeDocs: opts.exposeDocs,
+      proxyTimeoutMs: opts.proxyTimeoutMs,
+    })
     server.on('error', reject)
     server.listen(port, host, () => {
       console.log(`funflix-web 已启动：http://${host}:${port}${WEB_PREFIX}`)

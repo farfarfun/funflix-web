@@ -32,7 +32,7 @@ export type WorkSort = 'latest' | 'resources' | 'valid'
 
 export interface AdminJob {
   id: string
-  kind: 'collect' | 'parse' | 'verify'
+  kind: 'collect' | 'parse' | 'verify' | 'enrich' | 'reconcile'
   target: string
   target_label?: string | null
   status: 'queued' | 'running' | 'succeeded' | 'failed'
@@ -322,4 +322,12 @@ export interface PipelineStats {
   resource_orphan: number
   media_resource_total: number
   check_total: number
+}
+
+export interface DailyTrendPoint {
+  date: string
+  raw_created: number
+  resources_created: number
+  checks_total: number
+  checks_valid: number
 }

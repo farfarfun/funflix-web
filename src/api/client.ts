@@ -4,6 +4,7 @@ import type {
   AdminJob,
   AuthConfig,
   CollectReport,
+  DailyTrendPoint,
   MediaDetail,
   Page,
   ParseReport,
@@ -181,6 +182,11 @@ export const api = {
       params: refresh ? { refresh: true } : undefined,
       signal,
     }),
+  getDailyTrends: (days = 7, refresh = false, signal?: AbortSignal) =>
+    request<DailyTrendPoint[]>('/stats/trends', {
+      params: { days, ...(refresh ? { refresh: true } : {}) },
+      signal,
+    }),
 
   // --- 异步运维任务 ---
   listJobs: (signal?: AbortSignal) => request<AdminJob[]>('/jobs', { signal }),
@@ -192,6 +198,10 @@ export const api = {
     request<AdminJob>(`/jobs/sources/${sourceId}/parse`, { method: 'POST' }),
   submitVerifyJob: (provider: Provider) =>
     request<AdminJob>(`/jobs/providers/${provider}/verify`, { method: 'POST' }),
+  submitEnrichJob: (limit = 50) =>
+    request<AdminJob>('/jobs/works/enrich', { method: 'POST', params: { limit } }),
+  submitReconcileCountersJob: () =>
+    request<AdminJob>('/jobs/db/reconcile-counters', { method: 'POST' }),
 
   // --- 采集源 ---
   listSources: (params?: Params, signal?: AbortSignal) =>

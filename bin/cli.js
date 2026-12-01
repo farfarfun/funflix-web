@@ -36,6 +36,8 @@ const USAGE = `用法：funflix-web <命令> [选项]
   --port <port>        监听端口，默认 8810
   --backend <url>      后端地址，默认 $FUNFLIX_API_BASE_URL 或配置文件 backend 或 http://127.0.0.1:18810
   --static-dir <dir>   前端产物目录，默认包内 dist/
+  --expose-docs        允许反代 /docs、/redoc、/openapi.json（默认关闭，仅调试开启）
+  --proxy-timeout <ms> 反代上游超时毫秒数，默认 120000（0 表示不超时）
 
 优先级：命令行参数 > 环境变量（仅 backend 有对应的 FUNFLIX_API_BASE_URL）> 配置文件 > 命令内置默认值。`
 
@@ -74,6 +76,19 @@ function parseOptionArgs(argv) {
         opts.staticDir = nextVal(arg, i)
         i += 1
         break
+      case '--expose-docs':
+        opts.exposeDocs = true
+        break
+      case '--proxy-timeout': {
+        const raw = nextVal(arg, i)
+        i += 1
+        const ms = Number(raw)
+        if (!Number.isInteger(ms) || ms < 0) {
+          throw new Error(`--proxy-timeout 必须是非负整数毫秒，收到：${raw}`)
+        }
+        opts.proxyTimeoutMs = ms
+        break
+      }
       default:
         throw new Error(`未知参数：${arg}`)
     }
@@ -87,6 +102,20 @@ function parseOptionArgs(argv) {
 // backend 是唯一有对应环境变量（FUNFLIX_API_BASE_URL）的字段，所以环境变量
 // 必须在这里、也就是配置文件之前被考虑，不能留到 server 层再兜底 ——
 // 那样配置文件写了 backend 就会盖过环境变量，顺序反了。
+function parseEnvBool(raw) {
+  if (raw === undefined || raw === '') return undefined
+  const normalized = raw.trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false
+  return undefined
+}
+
+function parseEnvNonNegInt(raw) {
+  if (raw === undefined || raw === '') return undefined
+  const ms = Number(raw)
+  return Number.isInteger(ms) && ms >= 0 ? ms : undefined
+}
+
 export function resolveOpts(cliOpts) {
   const configPath = cliOpts.config ?? defaultConfigPath()
   const fileConfig = loadConfig(configPath, Boolean(cliOpts.config))
@@ -96,6 +125,12 @@ export function resolveOpts(cliOpts) {
     port: cliOpts.port ?? fileConfig.port,
     backendBaseUrl: cliOpts.backendBaseUrl ?? process.env.FUNFLIX_API_BASE_URL ?? fileConfig.backend,
     staticDir: cliOpts.staticDir ?? fileConfig.staticDir,
+    exposeDocs:
+      cliOpts.exposeDocs ?? parseEnvBool(process.env.FUNFLIX_WEB_EXPOSE_DOCS) ?? fileConfig.exposeDocs,
+    proxyTimeoutMs:
+      cliOpts.proxyTimeoutMs ??
+      parseEnvNonNegInt(process.env.FUNFLIX_WEB_PROXY_TIMEOUT_MS) ??
+      fileConfig.proxyTimeoutMs,
   }
 }
 

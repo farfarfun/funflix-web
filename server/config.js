@@ -9,6 +9,14 @@ export function defaultConfigPath() {
   return path.join(os.homedir(), '.farfarfun', 'funflix', 'web', 'config.toml')
 }
 
+function parseBool(raw, fieldName) {
+  if (typeof raw === 'boolean') return raw
+  const normalized = String(raw).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false
+  throw new Error(`配置文件中的 ${fieldName} 无效：${raw}（需为布尔值）`)
+}
+
 function pick(raw) {
   const out = {}
   if (raw.host !== undefined) out.host = String(raw.host)
@@ -22,6 +30,16 @@ function pick(raw) {
   if (raw.backend !== undefined) out.backend = String(raw.backend)
   const staticDir = raw.static_dir ?? raw.staticDir
   if (staticDir !== undefined) out.staticDir = String(staticDir)
+  const exposeDocs = raw.expose_docs ?? raw.exposeDocs
+  if (exposeDocs !== undefined) out.exposeDocs = parseBool(exposeDocs, 'expose_docs')
+  const proxyTimeoutMs = raw.proxy_timeout_ms ?? raw.proxyTimeoutMs
+  if (proxyTimeoutMs !== undefined) {
+    const ms = Number(proxyTimeoutMs)
+    if (!Number.isInteger(ms) || ms < 0) {
+      throw new Error(`配置文件中的 proxy_timeout_ms 无效：${proxyTimeoutMs}（需为非负整数毫秒）`)
+    }
+    out.proxyTimeoutMs = ms
+  }
   return out
 }
 
@@ -46,6 +64,8 @@ function parseEnv(text) {
     port: raw.FUNFLIX_WEB_PORT,
     backend: raw.FUNFLIX_API_BASE_URL,
     static_dir: raw.FUNFLIX_WEB_STATIC_DIR,
+    expose_docs: raw.FUNFLIX_WEB_EXPOSE_DOCS,
+    proxy_timeout_ms: raw.FUNFLIX_WEB_PROXY_TIMEOUT_MS,
   })
 }
 

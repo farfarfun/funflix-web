@@ -120,6 +120,8 @@ export async function start(opts = {}) {
 
   const args = ['server', 'run', '--host', host, '--port', String(port), '--backend', backendBaseUrl]
   if (staticDir) args.push('--static-dir', staticDir)
+  if (opts.exposeDocs) args.push('--expose-docs')
+  if (opts.proxyTimeoutMs !== undefined) args.push('--proxy-timeout', String(opts.proxyTimeoutMs))
 
   const logFd = openSync(logFile(), 'a')
   let child

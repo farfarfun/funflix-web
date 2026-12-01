@@ -29,6 +29,18 @@ export default defineConfig({
   build: {
     // 默认 dist/，随 npm 包一起发布；`funflix-web` 的 server 模块直接从包内读取。
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // 仅将首屏必用的 Vue 运行时与路由拆成独立 vendor chunk；Naive UI 保留按路由懒分包，
+        // 避免把仅管理员页面用到的重组件（DataTable/Form 等）提前打进首屏大包。
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('/vue/') || id.includes('/vue-router/') || id.includes('/@vue/')) {
+            return 'vue-vendor'
+          }
+        },
+      },
+    },
   },
 
   server: {

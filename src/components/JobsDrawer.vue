@@ -21,6 +21,8 @@ const KIND_LABEL: Record<AdminJob['kind'], string> = {
   collect: '采集',
   parse: '解析',
   verify: '校验',
+  enrich: '富化',
+  reconcile: '对账',
 }
 
 const STATUS_LABEL: Record<AdminJob['status'], string> = {

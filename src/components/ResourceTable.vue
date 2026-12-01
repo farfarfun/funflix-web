@@ -19,11 +19,13 @@ const props = defineProps<{
   loading?: boolean
   inspectable?: boolean
   recheckingIds?: Set<string>
+  preferredProvider?: Provider | null
 }>()
 
 const emit = defineEmits<{
   inspect: [resource: Resource]
   recheck: [resource: Resource]
+  copy: [resource: Resource]
 }>()
 
 const message = useMessage()
@@ -39,6 +41,7 @@ async function copy(text: string, what: string) {
 
 function copyWithPasscode(r: Resource) {
   const payload = r.passcode ? `${r.url} 提取码：${r.passcode}` : r.url
+  emit('copy', r)
   void copy(payload, r.passcode ? '链接与提取码' : '链接')
 }
 
@@ -97,6 +100,18 @@ const displayResources = computed(() => {
       const av = key === 'quality' ? QUALITY_RANK[a.quality] : (a.size_bytes ?? -1)
       const bv = key === 'quality' ? QUALITY_RANK[b.quality] : (b.size_bytes ?? -1)
       return (av - bv) * dir
+    })
+  } else if (props.preferredProvider) {
+    // 默认排序下将用户偏好网盘的可用资源自然置顶，不打乱原有有效/无效分组
+    const pref = props.preferredProvider
+    list = [...list].sort((a, b) => {
+      const aValid = a.check_status === 'valid' ? 1 : 0
+      const bValid = b.check_status === 'valid' ? 1 : 0
+      if (aValid !== bValid) return bValid - aValid
+      const aPref = a.provider === pref ? 1 : 0
+      const bPref = b.provider === pref ? 1 : 0
+      if (aPref !== bPref) return bPref - aPref
+      return QUALITY_RANK[b.quality] - QUALITY_RANK[a.quality]
     })
   }
   return list

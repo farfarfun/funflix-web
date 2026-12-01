@@ -51,7 +51,7 @@ describe('createProxyHandler', () => {
     expect(JSON.parse(res.body)).toEqual({ path: '/api/v1/media' })
   })
 
-  it('转发 /docs 与 /openapi.json 并附带 X-Forwarded-* 头', async () => {
+  it('默认不暴露 /docs 与 /openapi.json，显式开启 exposeDocs 后再转发并附带 X-Forwarded-* 头', async () => {
     backend = createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(
@@ -64,8 +64,18 @@ describe('createProxyHandler', () => {
     })
     const backendPort = await listen(backend)
 
+    // 默认关闭 docs 反代，防止私密站点泄露接口文档
     frontend = createAppServer({ backendBaseUrl: `http://127.0.0.1:${backendPort}` })
-    const frontendPort = await listen(frontend)
+    let frontendPort = await listen(frontend)
+    expect((await rawRequest(frontendPort, '/docs')).status).toBe(404)
+    expect((await rawRequest(frontendPort, '/openapi.json')).status).toBe(404)
+    await new Promise((resolve) => frontend.close(resolve))
+
+    frontend = createAppServer({
+      backendBaseUrl: `http://127.0.0.1:${backendPort}`,
+      exposeDocs: true,
+    })
+    frontendPort = await listen(frontend)
 
     const docs = await rawRequest(frontendPort, '/docs')
     expect(docs.status).toBe(200)
@@ -75,6 +85,20 @@ describe('createProxyHandler', () => {
     const openapi = await rawRequest(frontendPort, '/openapi.json')
     expect(openapi.status).toBe(200)
     expect(JSON.parse(openapi.body).path).toBe('/openapi.json')
+  })
+
+  it('上游响应超过 timeoutMs 时返回 504 Gateway Timeout', async () => {
+    backend = createServer(() => {
+      // 故意不响应触发代理超时
+    })
+    const backendPort = await listen(backend)
+
+    frontend = createServer(createProxyHandler(`http://127.0.0.1:${backendPort}`, { timeoutMs: 80 }))
+    const frontendPort = await listen(frontend)
+
+    const res = await rawRequest(frontendPort, '/api/v1/stats')
+    expect(res.status).toBe(504)
+    expect(res.body).toContain('Gateway Timeout')
   })
 
   it('后端不可达时返回 502，且不会回显连接凭据或查询参数', async () => {
