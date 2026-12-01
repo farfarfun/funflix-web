@@ -4,7 +4,7 @@
 // - 其他看起来像文件的路径（最后一段带 `.`，例如 favicon.ico）同样直接 404。
 // - 除此之外的未命中一律回退到 index.html，交给前端路由处理。
 import { createReadStream } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib'
@@ -16,6 +16,7 @@ const ASSETS_PREFIX = 'assets/'
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
 const NO_CACHE = 'no-cache'
 const COMPRESS_MIN_SIZE = 1024
+const COMPRESS_MAX_SIZE = 5 * 1024 * 1024
 const MAX_COMPRESS_CACHE_ENTRIES = 128
 
 const SECURITY_HEADERS = {
@@ -76,17 +77,32 @@ function safeResolve(staticDir, relPath) {
   return resolved
 }
 
-async function statFile(filePath) {
+async function statFileInside(staticDirReal, filePath) {
   try {
-    const s = await stat(filePath)
+    const resolvedReal = await realpath(filePath)
+    const base = staticDirReal.endsWith(path.sep) ? staticDirReal : staticDirReal + path.sep
+    if (resolvedReal !== staticDirReal && !resolvedReal.startsWith(base)) {
+      return null
+    }
+    const s = await stat(resolvedReal)
     return s.isFile() ? s : null
   } catch {
     return null
   }
 }
 
-function makeEtag(fileStat) {
-  return `W/"${fileStat.size.toString(16)}-${Math.trunc(fileStat.mtimeMs).toString(16)}"`
+function makeEtag(fileStat, encoding) {
+  const suffix = encoding ? `-${encoding}` : ''
+  return `W/"${fileStat.size.toString(16)}-${Math.trunc(fileStat.mtimeMs).toString(16)}${suffix}"`
+}
+
+function etagMatches(ifNoneMatch, etag) {
+  if (!ifNoneMatch) return false
+  const raw = String(ifNoneMatch).trim()
+  if (raw === '*') return true
+  const stripWeak = (v) => v.trim().replace(/^W\//, '')
+  const target = stripWeak(etag)
+  return raw.split(',').some((candidate) => stripWeak(candidate) === target)
 }
 
 function pickEncoding(acceptEncoding) {
@@ -98,25 +114,27 @@ function pickEncoding(acceptEncoding) {
 async function sendFile(res, req, filePath, fileStat, cacheControl, compressCache) {
   const ext = path.extname(filePath).toLowerCase()
   const contentType = MIME_TYPES[ext] ?? 'application/octet-stream'
-  const etag = makeEtag(fileStat)
   const isHead = req.method === 'HEAD'
 
-  if (req.headers['if-none-match'] === etag) {
+  const acceptEncoding = req.headers['accept-encoding'] ?? ''
+  const isCompressible =
+    fileStat.size >= COMPRESS_MIN_SIZE &&
+    fileStat.size <= COMPRESS_MAX_SIZE &&
+    COMPRESSIBLE_EXTS.has(ext)
+  const encoding = isCompressible ? pickEncoding(acceptEncoding) : null
+  const etag = makeEtag(fileStat, encoding)
+  const varyHeader = isCompressible ? { Vary: 'Accept-Encoding' } : {}
+
+  if (etagMatches(req.headers['if-none-match'], etag)) {
     res.writeHead(304, {
       ...SECURITY_HEADERS,
       ETag: etag,
       'Cache-Control': cacheControl,
-      Vary: 'Accept-Encoding',
+      ...varyHeader,
     })
     res.end()
     return
   }
-
-  const acceptEncoding = req.headers['accept-encoding'] ?? ''
-  const encoding =
-    fileStat.size >= COMPRESS_MIN_SIZE && COMPRESSIBLE_EXTS.has(ext)
-      ? pickEncoding(acceptEncoding)
-      : null
 
   if (!encoding) {
     res.writeHead(200, {
@@ -125,6 +143,7 @@ async function sendFile(res, req, filePath, fileStat, cacheControl, compressCach
       'Content-Length': fileStat.size,
       'Cache-Control': cacheControl,
       ETag: etag,
+      ...varyHeader,
     })
     if (isHead) {
       res.end()
@@ -132,16 +151,30 @@ async function sendFile(res, req, filePath, fileStat, cacheControl, compressCach
     }
     await new Promise((resolve, reject) => {
       const stream = createReadStream(filePath)
-      stream.on('error', reject)
+      const onResClose = () => {
+        if (!stream.destroyed) stream.destroy()
+      }
+      res.once('close', onResClose)
+      stream.on('error', (err) => {
+        res.off('close', onResClose)
+        reject(err)
+      })
+      stream.on('close', () => {
+        res.off('close', onResClose)
+        resolve()
+      })
       stream.pipe(res)
-      stream.on('close', resolve)
     })
     return
   }
 
   const cacheKey = `${encoding}:${filePath}:${fileStat.size}:${Math.trunc(fileStat.mtimeMs)}`
   let compressed = compressCache.get(cacheKey)
-  if (!compressed) {
+  if (compressed) {
+    // 命中时刷新 LRU 顺序
+    compressCache.delete(cacheKey)
+    compressCache.set(cacheKey, compressed)
+  } else {
     const raw = await readFile(filePath)
     compressed =
       encoding === 'br'
@@ -193,35 +226,36 @@ export function createStaticHandler(staticDir, webPrefix) {
       url = new URL(req.url ?? '/', 'http://internal')
       relPath = decodeURIComponent(url.pathname.slice(webPrefix.length))
     } catch {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Bad Request')
       return
     }
     if (relPath.startsWith('/')) relPath = relPath.slice(1)
     if (relPath === '') relPath = 'index.html'
 
+    const staticDirReal = await realpath(staticDir)
     const servedFromAssets = relPath.startsWith(ASSETS_PREFIX)
 
     let target = safeResolve(staticDir, relPath)
-    let fileStat = target ? await statFile(target) : null
+    let fileStat = target ? await statFileInside(staticDirReal, target) : null
 
     if (!fileStat && relPath.endsWith('/')) {
       target = safeResolve(staticDir, relPath + 'index.html')
-      fileStat = target ? await statFile(target) : null
+      fileStat = target ? await statFileInside(staticDirReal, target) : null
     }
 
     let servedIndexFallback = false
     if (!fileStat) {
       if (servedFromAssets || looksLikeFile(relPath)) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' })
         res.end('Not Found')
         return
       }
       target = path.join(staticDir, 'index.html')
-      fileStat = await statFile(target)
+      fileStat = await statFileInside(staticDirReal, target)
       servedIndexFallback = true
       if (!fileStat) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' })
         res.end('Not Found')
         return
       }

@@ -20,16 +20,20 @@ const regPassword = ref('')
 const regInviteCode = ref('')
 
 const submitting = ref(false)
+const configLoading = ref(true)
 const registrationEnabled = ref(false)
 const oidcEnabled = ref(false)
 
 onMounted(async () => {
   try {
-    oidcEnabled.value = (await api.oidcConfig()).enabled
-    if (oidcEnabled.value) return
-    registrationEnabled.value = (await api.authConfig()).registration_enabled
-  } catch {
-    registrationEnabled.value = false
+    const [oidcRes, authRes] = await Promise.all([
+      api.oidcConfig().catch(() => ({ enabled: false })),
+      api.authConfig().catch(() => ({ registration_enabled: false })),
+    ])
+    oidcEnabled.value = oidcRes.enabled
+    registrationEnabled.value = !oidcRes.enabled && authRes.registration_enabled
+  } finally {
+    configLoading.value = false
   }
 })
 
@@ -96,7 +100,10 @@ async function submitRegister() {
       </div>
 
       <n-card size="large" class="card">
-        <n-button v-if="oidcEnabled" type="primary" size="large" block @click="loginWithOidc">
+        <div v-if="configLoading" style="display: flex; justify-content: center; padding: 32px 0">
+          <n-spin size="medium" />
+        </div>
+        <n-button v-else-if="oidcEnabled" type="primary" size="large" block @click="loginWithOidc">
           <template #icon><n-icon><LogInOutline /></n-icon></template>
           使用统一账号登录
         </n-button>

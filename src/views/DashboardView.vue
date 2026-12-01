@@ -30,37 +30,70 @@ const stats = ref<PipelineStats | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
-async function load(forceRefresh = false) {
-  loading.value = true
+let loadToken = 0
+let loadController: AbortController | null = null
+
+async function load(forceRefresh = false, silent = false) {
+  const token = ++loadToken
+  loadController?.abort()
+  const controller = new AbortController()
+  loadController = controller
+  if (!silent) loading.value = true
   error.value = null
   try {
-    stats.value = await api.getStats(forceRefresh)
+    const data = await api.getStats(forceRefresh, controller.signal)
+    if (token !== loadToken) return
+    stats.value = data
   } catch (e) {
+    if (token !== loadToken || (e instanceof DOMException && e.name === 'AbortError')) return
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (token === loadToken && !silent) loading.value = false
   }
 }
 
-onMounted(() => void load(false))
-
 const AUTO_REFRESH_MS = 30_000
 const autoRefresh = ref(false)
-let timer: ReturnType<typeof setInterval> | undefined
+let timer: ReturnType<typeof setTimeout> | undefined
+let unmounted = false
 
 function stopAutoRefresh() {
   if (timer !== undefined) {
-    clearInterval(timer)
+    clearTimeout(timer)
     timer = undefined
   }
 }
 
-watch(autoRefresh, (on) => {
+function scheduleAutoRefresh() {
   stopAutoRefresh()
-  if (on) timer = setInterval(() => void load(true), AUTO_REFRESH_MS)
+  if (unmounted || !autoRefresh.value || document.hidden) return
+  timer = setTimeout(() => {
+    void load(true, true).finally(() => scheduleAutoRefresh())
+  }, AUTO_REFRESH_MS)
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopAutoRefresh()
+  } else if (autoRefresh.value) {
+    void load(true, true).finally(() => scheduleAutoRefresh())
+  }
+}
+
+watch(autoRefresh, () => scheduleAutoRefresh())
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  void load(false)
 })
 
-onUnmounted(stopAutoRefresh)
+onUnmounted(() => {
+  unmounted = true
+  loadToken += 1
+  loadController?.abort()
+  stopAutoRefresh()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+})
 
 function rows(
   counts: Record<string, number> | undefined,
@@ -128,7 +161,12 @@ function drillWorkType(row: BreakdownRow) {
       </n-space>
     </n-space>
 
-    <n-alert v-if="error" type="error">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error">
+      <n-space align="center" justify="space-between">
+        <span>{{ error }}</span>
+        <n-button size="tiny" secondary @click="load(true)">重试</n-button>
+      </n-space>
+    </n-alert>
 
     <n-spin :show="loading">
       <template v-if="stats">

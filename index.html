@@ -6,6 +6,13 @@
     <!-- 不声明的话浏览器会去站点根下要 /favicon.ico，而前端挂在 /web 下，必然 404 -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>funflix</title>
+    <script>
+      try {
+        if (localStorage.getItem('funflix.theme') !== 'light') {
+          document.documentElement.classList.add('dark')
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

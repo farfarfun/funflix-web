@@ -5,6 +5,35 @@ import http from 'node:http'
 import https from 'node:https'
 import { redactUrl } from './url.js'
 
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+])
+
+function stripHopByHop(headers) {
+  const out = {}
+  const connTokens = new Set()
+  const conn = headers.connection
+  if (typeof conn === 'string') {
+    for (const token of conn.split(',')) {
+      const name = token.trim().toLowerCase()
+      if (name) connTokens.add(name)
+    }
+  }
+  for (const [k, v] of Object.entries(headers)) {
+    const lower = k.toLowerCase()
+    if (HOP_BY_HOP_HEADERS.has(lower) || connTokens.has(lower)) continue
+    out[k] = v
+  }
+  return out
+}
+
 /**
  * 创建将请求转发至 funflix-api 的处理函数。
  *
@@ -14,6 +43,7 @@ import { redactUrl } from './url.js'
 export function createProxyHandler(backendBaseUrl, opts = {}) {
   const backend = new URL(backendBaseUrl)
   const isHttps = backend.protocol === 'https:'
+  const basePath = backend.pathname === '/' ? '' : backend.pathname.replace(/\/+$/, '')
   const transport = isHttps ? https : http
   const agent = isHttps
     ? new https.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 })
@@ -27,12 +57,15 @@ export function createProxyHandler(backendBaseUrl, opts = {}) {
       ? `${priorFor}, ${remoteAddr ?? ''}`
       : remoteAddr
     const headers = {
-      ...req.headers,
+      ...stripHopByHop(req.headers),
       host: backend.host,
       'x-forwarded-host': req.headers['x-forwarded-host'] ?? req.headers.host ?? backend.host,
       'x-forwarded-proto': req.headers['x-forwarded-proto'] ?? (req.socket?.encrypted ? 'https' : 'http'),
       ...(forwardedFor ? { 'x-forwarded-for': forwardedFor } : {}),
     }
+
+    const reqPath = req.url ?? '/'
+    const targetPath = basePath ? `${basePath}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}` : reqPath
 
     const proxyReq = transport.request(
       {
@@ -40,12 +73,19 @@ export function createProxyHandler(backendBaseUrl, opts = {}) {
         hostname: backend.hostname,
         port: backend.port || (isHttps ? 443 : 80),
         method: req.method,
-        path: req.url,
+        path: targetPath,
         headers,
         agent,
       },
       (proxyRes) => {
-        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers)
+        proxyRes.on('error', () => {
+          if (!res.destroyed) res.destroy()
+        })
+        if (res.destroyed || res.writableEnded) {
+          proxyRes.resume()
+          return
+        }
+        res.writeHead(proxyRes.statusCode ?? 502, stripHopByHop(proxyRes.headers))
         proxyRes.pipe(res)
       },
     )
@@ -56,6 +96,10 @@ export function createProxyHandler(backendBaseUrl, opts = {}) {
       })
     }
 
+    req.on('error', () => {
+      proxyReq.destroy()
+    })
+
     res.on('close', () => {
       if (!res.writableEnded) {
         proxyReq.destroy()
@@ -63,6 +107,7 @@ export function createProxyHandler(backendBaseUrl, opts = {}) {
     })
 
     proxyReq.on('error', (err) => {
+      if (res.destroyed || res.writableEnded) return
       if (res.headersSent) {
         res.destroy()
         return

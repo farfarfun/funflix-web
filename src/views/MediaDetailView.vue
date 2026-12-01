@@ -137,11 +137,20 @@ const heroFallbackStyle = computed(() =>
   media.value ? posterBackdropStyle(media.value.id, media.value.media_type) : undefined,
 )
 
+let loadController: AbortController | null = null
+
 async function load() {
   const token = ++latestToken
+  loadController?.abort()
+  const controller = new AbortController()
+  loadController = controller
   const id = String(route.params.id)
   pageHeading.value = null
   if (!UUID_RE.test(id)) {
+    media.value = null
+    related.value = []
+    missing.value = false
+    loading.value = false
     error.value = '无效的作品 ID'
     return
   }
@@ -152,13 +161,13 @@ async function load() {
   related.value = []
   expandedSeasonIds.value = new Set()
   try {
-    const data = await api.getWork(id)
+    const data = await api.getWork(id, controller.signal)
     if (token !== latestToken) return
     media.value = data
     pageHeading.value = data.title
     document.title = `${data.title} · funflix`
     void api
-      .relatedWorks(id, 8)
+      .relatedWorks(id, 8, controller.signal)
       .then((items) => {
         if (token === latestToken) related.value = items
       })
@@ -166,7 +175,7 @@ async function load() {
         // 相关推荐非核心路径，静默忽略
       })
   } catch (e) {
-    if (token !== latestToken) return
+    if (token !== latestToken || (e instanceof DOMException && e.name === 'AbortError')) return
     media.value = null
     if (e instanceof ApiError && e.status === 404) missing.value = true
     else error.value = e instanceof Error ? e.message : String(e)
@@ -178,6 +187,8 @@ async function load() {
 onMounted(load)
 watch(() => route.params.id, load)
 onUnmounted(() => {
+  latestToken += 1
+  loadController?.abort()
   pageHeading.value = null
 })
 </script>
@@ -195,7 +206,12 @@ onUnmounted(() => {
       </n-button>
     </div>
 
-    <n-alert v-if="error" type="error">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error">
+      <n-space align="center" justify="space-between">
+        <span>{{ error }}</span>
+        <n-button size="tiny" secondary @click="load">重试</n-button>
+      </n-space>
+    </n-alert>
     <n-result v-else-if="missing" status="404" title="作品不存在" description="它可能已被删除">
       <template #footer>
         <n-button @click="$router.push({ name: 'media' })">回到检索</n-button>
@@ -299,7 +315,7 @@ onUnmounted(() => {
               <n-text depth="3" class="count">{{ media.seasons[0]!.resource_count }} 条</n-text>
             </n-space>
           </template>
-          <ResourceTable :resources="media.seasons[0]!.resources" />
+          <ResourceTable :key="media.seasons[0]!.id" :resources="media.seasons[0]!.resources" />
           <div v-if="truncated(media.seasons[0]!)" class="truncated-bar">
             <n-text depth="3" class="truncated">
               当前展示 {{ media.seasons[0]!.resources.length }} / {{ media.seasons[0]!.resource_count }} 条
@@ -326,7 +342,7 @@ onUnmounted(() => {
               </n-text>
             </n-space>
           </template>
-          <n-collapse accordion :default-expanded-names="[media.seasons[0]!.id]">
+          <n-collapse accordion display-directive="if" :default-expanded-names="[media.seasons[0]!.id]">
             <n-collapse-item v-for="s in media.seasons" :key="s.id" :name="s.id">
               <template #header>
                 <div class="season-head">
@@ -338,7 +354,7 @@ onUnmounted(() => {
                   </n-text>
                 </div>
               </template>
-              <ResourceTable :resources="s.resources" />
+              <ResourceTable :key="s.id" :resources="s.resources" />
               <div v-if="truncated(s)" class="truncated-bar">
                 <n-text depth="3" class="truncated">
                   当前展示 {{ s.resources.length }} / {{ s.resource_count }} 条

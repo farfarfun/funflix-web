@@ -32,12 +32,14 @@ export function useOperationQueue(options: UseOperationQueueOptions = {}) {
   const activeTargets = new Set<string>()
   const queuedCount = ref(0)
   const runningCount = ref(0)
+  let disposed = false
 
   function hasPending(key: string): boolean {
     return pendingKeys.value.has(key)
   }
 
   function enqueue(task: QueueTask): boolean {
+    if (disposed) return false
     if (pendingKeys.value.has(task.key)) return false
     queue.push(task)
     pendingKeys.value = new Set(pendingKeys.value).add(task.key)
@@ -47,6 +49,7 @@ export function useOperationQueue(options: UseOperationQueueOptions = {}) {
   }
 
   function drain(): void {
+    if (disposed) return
     while (runningCount.value < maxConcurrency) {
       const idx = queue.findIndex((t) => !activeTargets.has(t.targetKey))
       if (idx < 0) return
@@ -63,18 +66,24 @@ export function useOperationQueue(options: UseOperationQueueOptions = {}) {
     let ok = false
     try {
       const detail = await task.run()
-      ok = true
-      options.onSuccess?.(task, detail)
+      if (!disposed) {
+        ok = true
+        options.onSuccess?.(task, detail)
+      }
     } catch (err) {
-      options.onError?.(task, err)
+      if (!disposed) {
+        options.onError?.(task, err)
+      }
     } finally {
       const next = new Set(pendingKeys.value)
       next.delete(task.key)
       pendingKeys.value = next
       activeTargets.delete(task.targetKey)
       runningCount.value -= 1
-      options.onSettled?.(task, ok)
-      drain()
+      if (!disposed) {
+        options.onSettled?.(task, ok)
+        drain()
+      }
     }
   }
 
@@ -87,6 +96,11 @@ export function useOperationQueue(options: UseOperationQueueOptions = {}) {
     return canceled.length
   }
 
+  function dispose(): void {
+    disposed = true
+    cancelQueued()
+  }
+
   return {
     pendingKeys,
     queuedCount,
@@ -94,5 +108,6 @@ export function useOperationQueue(options: UseOperationQueueOptions = {}) {
     hasPending,
     enqueue,
     cancelQueued,
+    dispose,
   }
 }

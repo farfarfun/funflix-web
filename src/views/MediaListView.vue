@@ -27,8 +27,12 @@ import {
   QUALITY_LABEL,
   toOptions,
 } from '@/utils/display'
+import { storageGet, storageRemove, storageSet } from '@/utils/storage'
 
 const SKELETON_COUNT = 12
+const PROVIDER_OPTIONS = toOptions(PROVIDER_LABEL)
+const IS_MAC = typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
+const SEARCH_SHORTCUT_HINT = IS_MAC ? '⌘K' : 'Ctrl K'
 
 type ViewMode = 'list' | 'card-sm' | 'card-lg'
 const VIEW_KEY = 'funflix.mediaViewMode'
@@ -37,15 +41,20 @@ const VIEW_MODES: { mode: ViewMode; icon: typeof ListOutline; label: string }[] 
   { mode: 'card-sm', icon: AppsOutline, label: '小图卡片' },
   { mode: 'card-lg', icon: GridOutline, label: '大图卡片' },
 ]
-const viewMode = ref<ViewMode>((localStorage.getItem(VIEW_KEY) as ViewMode | null) ?? 'list')
-watch(viewMode, (v) => localStorage.setItem(VIEW_KEY, v))
+const storedMode = storageGet(VIEW_KEY)
+const viewMode = ref<ViewMode>(
+  storedMode === 'list' || storedMode === 'card-sm' || storedMode === 'card-lg'
+    ? storedMode
+    : 'list',
+)
+watch(viewMode, (v) => storageSet(VIEW_KEY, v))
 
 // --- 最近搜索历史（最多保留 8 条，跨会话持久化） ---
 const RECENT_KEY = 'funflix.recentSearches'
 const MAX_RECENT = 8
 function loadRecent(): string[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]')
+    const raw = JSON.parse(storageGet(RECENT_KEY) ?? '[]')
     return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string').slice(0, MAX_RECENT) : []
   } catch {
     return []
@@ -57,15 +66,15 @@ function saveRecent(term: string) {
   if (cleaned.length < 2) return
   const next = [cleaned, ...recentSearches.value.filter((t) => t !== cleaned)].slice(0, MAX_RECENT)
   recentSearches.value = next
-  localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+  storageSet(RECENT_KEY, JSON.stringify(next))
 }
 function removeRecent(term: string) {
   recentSearches.value = recentSearches.value.filter((t) => t !== term)
-  localStorage.setItem(RECENT_KEY, JSON.stringify(recentSearches.value))
+  storageSet(RECENT_KEY, JSON.stringify(recentSearches.value))
 }
 function clearRecent() {
   recentSearches.value = []
-  localStorage.removeItem(RECENT_KEY)
+  storageRemove(RECENT_KEY)
 }
 
 // --- 回到顶部按钮 ---
@@ -145,19 +154,29 @@ function parseSort(raw: unknown): WorkSort {
   return raw === 'resources' || raw === 'valid' ? raw : 'latest'
 }
 
+function parseBoundedInt(raw: unknown, min: number, max: number): number | null {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
+  const val = Number(raw)
+  return Number.isInteger(val) && val >= min && val <= max ? val : null
+}
+
 function readFromUrl() {
   applyingFromUrl = true
   const q = route.query
   keyword.value = typeof q.q === 'string' ? q.q : ''
-  mediaType.value = typeof q.type === 'string' ? (q.type as MediaType) : null
-  year.value = q.year ? Number(q.year) || null : null
+  mediaType.value =
+    typeof q.type === 'string' && q.type in MEDIA_TYPE_LABEL ? (q.type as MediaType) : null
+  year.value = parseBoundedInt(q.year, 1888, 2100)
   validOnly.value = q.valid === '1'
-  provider.value = typeof q.provider === 'string' ? (q.provider as Provider) : null
-  quality.value = typeof q.quality === 'string' ? (q.quality as Quality) : null
-  tag.value = typeof q.tag === 'string' ? q.tag : null
+  provider.value =
+    typeof q.provider === 'string' && q.provider in PROVIDER_LABEL ? (q.provider as Provider) : null
+  quality.value =
+    typeof q.quality === 'string' && q.quality in QUALITY_LABEL ? (q.quality as Quality) : null
+  tag.value = typeof q.tag === 'string' && q.tag.trim() ? q.tag.trim() : null
   sort.value = parseSort(q.sort)
-  if (Number(q.size) > 0) size.value = Number(q.size)
-  page.value = Number(q.page) > 0 ? Number(q.page) : 1
+  const parsedSize = parseBoundedInt(q.size, 1, 100)
+  if (parsedSize !== null) size.value = parsedSize
+  page.value = parseBoundedInt(q.page, 1, 100000) ?? 1
   void nextTick(() => {
     applyingFromUrl = false
   })
@@ -222,7 +241,7 @@ const hasActiveFilters = computed(
     sort.value !== 'latest',
 )
 
-function clearFilters() {
+async function clearFilters() {
   applyingFromUrl = true
   clearTimeout(timer)
   debouncing.value = false
@@ -235,11 +254,13 @@ function clearFilters() {
   tag.value = null
   sort.value = 'latest'
   page.value = 1
-  void router.replace({ query: size.value !== 30 ? { size: String(size.value) } : {} })
-  void refresh()
-  void nextTick(() => {
+  try {
+    await router.replace({ query: size.value !== 30 ? { size: String(size.value) } : {} })
+  } finally {
+    await nextTick()
     applyingFromUrl = false
-  })
+  }
+  void refresh()
 }
 
 watch(keyword, () => applyFilters(300))
@@ -327,7 +348,7 @@ onUnmounted(() => {
           </template>
           <template #suffix>
             <n-spin v-if="debouncing" :size="14" />
-            <kbd v-else-if="!keyword" class="kbd-hint" aria-hidden="true">⌘K</kbd>
+            <kbd v-else-if="!keyword" class="kbd-hint" aria-hidden="true">{{ SEARCH_SHORTCUT_HINT }}</kbd>
           </template>
         </n-input>
 
@@ -355,23 +376,19 @@ onUnmounted(() => {
           <n-icon :size="13"><TimeOutline /></n-icon>
           最近搜索
         </span>
-        <button
-          v-for="term in recentSearches"
-          :key="term"
-          type="button"
-          class="recent-chip"
-          @click="keyword = term"
-        >
-          <span>{{ term }}</span>
-          <span
+        <span v-for="term in recentSearches" :key="term" class="recent-chip">
+          <button type="button" class="recent-term" @click="keyword = term">
+            {{ term }}
+          </button>
+          <button
+            type="button"
             class="recent-del"
-            role="button"
-            aria-label="删除该历史记录"
-            @click.stop="removeRecent(term)"
+            :aria-label="`删除历史搜索 ${term}`"
+            @click="removeRecent(term)"
           >
             ×
-          </span>
-        </button>
+          </button>
+        </span>
         <button type="button" class="recent-clear" @click="clearRecent">清空</button>
       </div>
 
@@ -414,7 +431,7 @@ onUnmounted(() => {
         />
         <n-select
           v-model:value="provider"
-          :options="toOptions(PROVIDER_LABEL)"
+          :options="PROVIDER_OPTIONS"
           clearable
           placeholder="全部网盘"
           aria-label="网盘来源"
@@ -630,7 +647,23 @@ onUnmounted(() => {
   opacity: 1;
   border-color: var(--border-hover);
 }
+.recent-term {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
 .recent-del {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0 2px;
+  cursor: pointer;
   opacity: 0.55;
   font-size: 13px;
   line-height: 1;

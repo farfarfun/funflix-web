@@ -1,6 +1,13 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
-import { authReady, fetchMe, isAdmin, isAuthenticated, setSessionExpiredHandler } from '@/api/auth'
+import {
+  authError,
+  authReady,
+  fetchMe,
+  isAdmin,
+  isAuthenticated,
+  setSessionExpiredHandler,
+} from '@/api/auth'
 
 /**
  * 两道门，对应后端的 `CurrentUserDep` / `AdminUserDep`：
@@ -88,7 +95,7 @@ export const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  if (!authReady.value) await fetchMe()
+  if (!authReady.value || authError.value !== null) await fetchMe()
 
   if (!to.meta.public && !isAuthenticated.value) {
     return { name: 'login', query: { redirect: to.fullPath } }

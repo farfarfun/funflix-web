@@ -4,11 +4,12 @@ import { darkTheme, dateZhCN, zhCN } from 'naive-ui'
 import { computed, ref, watchEffect } from 'vue'
 
 import AppShell from '@/components/AppShell.vue'
+import { storageGet, storageSet } from '@/utils/storage'
 
 const STORAGE_KEY = 'funflix.theme'
 
 // 媒体站默认深色（Netflix/Plex/Jellyfin 都是），只有用户明确存过「浅色」才用浅色
-const storedTheme = localStorage.getItem(STORAGE_KEY)
+const storedTheme = storageGet(STORAGE_KEY)
 const dark = ref(storedTheme ? storedTheme === 'dark' : true)
 const theme = computed(() => (dark.value ? darkTheme : null))
 
@@ -20,7 +21,7 @@ watchEffect(() => {
 
 function toggleTheme() {
   dark.value = !dark.value
-  localStorage.setItem(STORAGE_KEY, dark.value ? 'dark' : 'light')
+  storageSet(STORAGE_KEY, dark.value ? 'dark' : 'light')
 }
 
 // 靛紫主色替换 naive-ui 默认蓝，圆角统一放大一档，浅色/深色共用一套梯度。

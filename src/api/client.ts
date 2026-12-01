@@ -109,6 +109,23 @@ export interface WorkQuery extends Params {
   size?: number
 }
 
+const STATIC_CACHE_TTL_MS = 5 * 60 * 1000
+const staticCache = new Map<string, { expiresAt: number; promise: Promise<unknown> }>()
+
+function cachedStatic<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const now = Date.now()
+  const hit = staticCache.get(key)
+  if (hit && hit.expiresAt > now) {
+    return hit.promise as Promise<T>
+  }
+  const promise = loader().catch((err) => {
+    staticCache.delete(key)
+    throw err
+  })
+  staticCache.set(key, { expiresAt: now + STATIC_CACHE_TTL_MS, promise })
+  return promise
+}
+
 export const api = {
   // --- 账号 ---
   authConfig: () => request<AuthConfig>('/auth/config'),
@@ -130,35 +147,44 @@ export const api = {
   // 详情：某一季的资源太多、作品详情页给的那一把不够看时才用得上。
   listWorks: (params: WorkQuery, signal?: AbortSignal) =>
     request<Page<WorkSummary>>('/works', { params, signal }),
-  popularTags: (limit = 20) => request<PopularTag[]>('/works/tags', { params: { limit } }),
-  getWork: (id: string) => request<WorkDetail>(`/works/${id}`),
-  relatedWorks: (id: string, limit = 8) =>
-    request<WorkSummary[]>(`/works/${id}/related`, { params: { limit } }),
-  getMedia: (id: string) => request<MediaDetail>(`/media/${id}`),
+  popularTags: (limit = 20) =>
+    cachedStatic(`popularTags:${limit}`, () =>
+      request<PopularTag[]>('/works/tags', { params: { limit } }),
+    ),
+  getWork: (id: string, signal?: AbortSignal) => request<WorkDetail>(`/works/${id}`, { signal }),
+  relatedWorks: (id: string, limit = 8, signal?: AbortSignal) =>
+    request<WorkSummary[]>(`/works/${id}/related`, { params: { limit }, signal }),
+  getMedia: (id: string, signal?: AbortSignal) => request<MediaDetail>(`/media/${id}`, { signal }),
 
   // --- 资源 ---
   listResources: (params: Params, signal?: AbortSignal) =>
     request<Page<Resource>>('/resources', { params, signal }),
-  getResource: (id: string) => request<ResourceDetail>(`/resources/${id}`),
+  getResource: (id: string, signal?: AbortSignal) =>
+    request<ResourceDetail>(`/resources/${id}`, { signal }),
   recheckResource: (id: string) =>
     request<ResourceDetail>(`/resources/${id}/recheck`, { method: 'POST' }),
-  checkableProviders: () => request<Provider[]>('/resources/providers/checkable'),
-  providerLimiterStatus: () =>
-    request<Record<string, ProviderLimiterStatus>>('/resources/providers/status'),
+  checkableProviders: () =>
+    cachedStatic('checkableProviders', () => request<Provider[]>('/resources/providers/checkable')),
+  providerLimiterStatus: (signal?: AbortSignal) =>
+    request<Record<string, ProviderLimiterStatus>>('/resources/providers/status', { signal }),
   verifyProvider: (provider: Provider) =>
     request<ProviderVerifyReport>(`/resources/providers/${provider}/verify`, { method: 'POST' }),
 
   // --- 统计 ---
-  getStats: (refresh = false) =>
-    request<PipelineStats>('/stats', { params: refresh ? { refresh: true } : undefined }),
-  getProviderStats: (refresh = false) =>
+  getStats: (refresh = false, signal?: AbortSignal) =>
+    request<PipelineStats>('/stats', {
+      params: refresh ? { refresh: true } : undefined,
+      signal,
+    }),
+  getProviderStats: (refresh = false, signal?: AbortSignal) =>
     request<Record<string, Record<string, number>>>('/stats/providers', {
       params: refresh ? { refresh: true } : undefined,
+      signal,
     }),
 
   // --- 异步运维任务 ---
-  listJobs: () => request<AdminJob[]>('/jobs'),
-  getJob: (id: string) => request<AdminJob>(`/jobs/${id}`),
+  listJobs: (signal?: AbortSignal) => request<AdminJob[]>('/jobs', { signal }),
+  getJob: (id: string, signal?: AbortSignal) => request<AdminJob>(`/jobs/${id}`, { signal }),
   clearFinishedJobs: () => request<{ cleared: number }>('/jobs', { method: 'DELETE' }),
   submitCollectJob: (sourceId: string) =>
     request<AdminJob>(`/jobs/sources/${sourceId}/collect`, { method: 'POST' }),
@@ -168,8 +194,10 @@ export const api = {
     request<AdminJob>(`/jobs/providers/${provider}/verify`, { method: 'POST' }),
 
   // --- 采集源 ---
-  listSources: (params?: Params) => request<Page<Source>>('/sources', { params }),
-  supportedSourceTypes: () => request<string[]>('/sources/supported'),
+  listSources: (params?: Params, signal?: AbortSignal) =>
+    request<Page<Source>>('/sources', { params, signal }),
+  supportedSourceTypes: () =>
+    cachedStatic('supportedSourceTypes', () => request<string[]>('/sources/supported')),
   createSource: (payload: Record<string, unknown>) =>
     request<Source>('/sources', { method: 'POST', body: JSON.stringify(payload) }),
   updateSource: (id: string, payload: Record<string, unknown>) =>

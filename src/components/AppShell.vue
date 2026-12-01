@@ -17,12 +17,14 @@ import {
 import type { DropdownOption, MenuOption } from 'naive-ui'
 import { NIcon, useLoadingBar, useMessage } from 'naive-ui'
 import type { Component } from 'vue'
-import { computed, h, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { authError, currentUser, isAdmin, isAuthenticated, logout } from '@/api/auth'
-import JobsDrawer from '@/components/JobsDrawer.vue'
 import { pageHeading } from '@/composables/usePageHeading'
+
+// 仅管理员使用，按需懒加载以减小访客与登录页首屏体积
+const JobsDrawer = defineAsyncComponent(() => import('@/components/JobsDrawer.vue'))
 
 defineProps<{ dark: boolean }>()
 defineEmits<{ toggleTheme: [] }>()
@@ -49,9 +51,13 @@ onUnmounted(() => {
 
 // 登录态探测（fetchMe）遇到网络故障 / 后端 500 时不会悄悄把人判成未登录，
 // 而是落到这里——用 toast 把「服务暂不可达」和「确实没登录」区分开给用户看。
-watch(authError, (err) => {
-  if (err) message.error(`登录状态检查失败：${err.message}`)
-})
+watch(
+  authError,
+  (err) => {
+    if (err) message.error(`登录状态检查失败：${err.message}`)
+  },
+  { immediate: true },
+)
 
 const mobileMenuOpen = ref(false)
 const jobsDrawerOpen = ref(false)
@@ -59,8 +65,13 @@ const activeJobsCount = ref(0)
 const isLoginRoute = computed(() => route.name === 'login')
 
 async function handleLogout() {
-  await logout()
-  void router.push({ name: 'login' })
+  try {
+    await logout()
+  } catch (err) {
+    message.warning(`退出接口异常：${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    void router.push({ name: 'login' })
+  }
 }
 
 function renderIcon(icon: Component) {

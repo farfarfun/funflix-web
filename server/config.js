@@ -12,7 +12,13 @@ export function defaultConfigPath() {
 function pick(raw) {
   const out = {}
   if (raw.host !== undefined) out.host = String(raw.host)
-  if (raw.port !== undefined) out.port = Number(raw.port)
+  if (raw.port !== undefined) {
+    const port = Number(raw.port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`配置文件中的 port 无效：${raw.port}（需为 1-65535 的整数）`)
+    }
+    out.port = port
+  }
   if (raw.backend !== undefined) out.backend = String(raw.backend)
   const staticDir = raw.static_dir ?? raw.staticDir
   if (staticDir !== undefined) out.staticDir = String(staticDir)
@@ -52,10 +58,18 @@ function parseToml(text) {
     if (eq === -1) continue
     const key = trimmed.slice(0, eq).trim()
     let value = trimmed.slice(eq + 1).trim()
-    if (/^".*"$/.test(value) || /^'.*'$/.test(value)) {
-      value = value.slice(1, -1)
-    } else if (/^-?\d+$/.test(value)) {
-      value = Number(value)
+    if (value.startsWith('"')) {
+      const end = value.indexOf('"', 1)
+      if (end !== -1) value = value.slice(1, end)
+    } else if (value.startsWith("'")) {
+      const end = value.indexOf("'", 1)
+      if (end !== -1) value = value.slice(1, end)
+    } else {
+      const commentIdx = value.indexOf('#')
+      if (commentIdx !== -1) value = value.slice(0, commentIdx).trim()
+      if (/^-?\d+$/.test(value)) {
+        value = Number(value)
+      }
     }
     raw[key] = value
   }

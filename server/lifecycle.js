@@ -1,15 +1,21 @@
 // start/stop/restart/status 生命周期管理，照搬 `scripts/lib/service.sh` 的语义
 // （PID 文件规则、优雅停止不自动 SIGKILL 等），从 bash 移植到 Node。
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { frontendReady, BUILD_HINT } from './static.js'
 import { redactUrl } from './url.js'
 
-const STARTUP_GRACE_MS = Number(process.env.FUNFLIX_WEB_STARTUP_GRACE_MS ?? 1000)
-const STOP_TIMEOUT_MS = Number(process.env.FUNFLIX_WEB_STOP_TIMEOUT_MS ?? 10000)
+function parsePositiveMs(raw, fallback) {
+  if (raw === undefined || raw === '') return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
+const STARTUP_GRACE_MS = parsePositiveMs(process.env.FUNFLIX_WEB_STARTUP_GRACE_MS, 1000)
+const STOP_TIMEOUT_MS = parsePositiveMs(process.env.FUNFLIX_WEB_STOP_TIMEOUT_MS, 10000)
 const STOP_POLL_MS = 200
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'cli.js')
@@ -43,6 +49,7 @@ function readPid() {
 }
 
 function isAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false
   try {
     process.kill(pid, 0)
     return true
@@ -115,10 +122,18 @@ export async function start(opts = {}) {
   if (staticDir) args.push('--static-dir', staticDir)
 
   const logFd = openSync(logFile(), 'a')
-  const child = spawn(process.execPath, [CLI_PATH, ...args], {
-    detached: true,
-    stdio: ['ignore', logFd, logFd],
-  })
+  let child
+  try {
+    child = spawn(process.execPath, [CLI_PATH, ...args], {
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+    })
+  } finally {
+    closeSync(logFd)
+  }
+  if (!Number.isInteger(child.pid) || child.pid <= 1) {
+    throw new Error(`启动子进程失败，未获取到有效 PID。最近日志：\n${tailLog(20)}`)
+  }
   child.unref()
 
   writeState(child.pid, {
@@ -146,7 +161,15 @@ export async function stop() {
     return { stopped: false, message: '未在运行' }
   }
 
-  process.kill(pid, 'SIGTERM')
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch (err) {
+    if (err.code === 'ESRCH') {
+      clearState()
+      return { stopped: true, message: `已停止（PID ${pid}）` }
+    }
+    throw err
+  }
 
   const deadline = Date.now() + STOP_TIMEOUT_MS
   while (Date.now() < deadline) {

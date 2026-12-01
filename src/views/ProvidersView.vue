@@ -59,41 +59,50 @@ const filteredRows = computed(() => {
   return rows.value.filter((row) => row.checkable === checkable)
 })
 
+let refreshToken = 0
+let refreshController: AbortController | null = null
+
 async function refresh(forceRefresh = false): Promise<void> {
+  const token = ++refreshToken
+  refreshController?.abort()
+  const controller = new AbortController()
+  refreshController = controller
   loading.value = true
   error.value = null
   try {
     // 走轻量化单查询接口 /stats/providers，并同步拉取实时限流/熔断状态
     const [nextBreakdown, checkable, statusMap] = await Promise.all([
-      api.getProviderStats(forceRefresh),
+      api.getProviderStats(forceRefresh, controller.signal),
       api.checkableProviders(),
-      api.providerLimiterStatus().catch(() => ({})),
+      api.providerLimiterStatus(controller.signal).catch(() => ({})),
     ])
+    if (token !== refreshToken) return
     breakdown.value = nextBreakdown
     checkableProviders.value = new Set(checkable)
     limiterStatus.value = statusMap
   } catch (e) {
+    if (token !== refreshToken || (e instanceof DOMException && e.name === 'AbortError')) return
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (token === refreshToken) loading.value = false
   }
 }
 
 const selectedProviders = ref<Provider[]>([])
-const selectedRows = computed(() => {
-  const selected = new Set(selectedProviders.value)
-  return rows.value.filter((row) => row.checkable && selected.has(row.provider))
-})
+const selectedProviderSet = computed(() => new Set(selectedProviders.value))
+const selectedRows = computed(() =>
+  rows.value.filter((row) => row.checkable && selectedProviderSet.value.has(row.provider)),
+)
 const selectableRows = computed(() => filteredRows.value.filter((row) => row.checkable))
 const allSelected = computed(
   () =>
     selectableRows.value.length > 0 &&
-    selectableRows.value.every((row) => selectedProviders.value.includes(row.provider)),
+    selectableRows.value.every((row) => selectedProviderSet.value.has(row.provider)),
 )
 const partlySelected = computed(
   () =>
     !allSelected.value &&
-    selectableRows.value.some((row) => selectedProviders.value.includes(row.provider)),
+    selectableRows.value.some((row) => selectedProviderSet.value.has(row.provider)),
 )
 
 function toggleSelected(provider: Provider, checked: boolean): void {
@@ -133,6 +142,7 @@ const {
   hasPending,
   enqueue,
   cancelQueued,
+  dispose: disposeQueue,
 } = useOperationQueue({
   onSuccess: (task, detail) => {
     message.success(`${task.targetLabel}：${detail ?? '校验完成'}`)
@@ -179,6 +189,9 @@ function handleCancelQueued(): void {
 onMounted(() => void refresh(false))
 onUnmounted(() => {
   unmounted.value = true
+  refreshToken += 1
+  refreshController?.abort()
+  disposeQueue()
   clearTimeout(refreshTimer)
 })
 </script>
@@ -261,13 +274,13 @@ onUnmounted(() => {
             v-for="row in filteredRows"
             :key="row.provider"
             :class="{
-              'row-selected': selectedProviders.includes(row.provider),
+              'row-selected': selectedProviderSet.has(row.provider),
               'row-unsupported': !row.checkable,
             }"
           >
             <td class="select-cell">
               <n-checkbox
-                :checked="selectedProviders.includes(row.provider)"
+                :checked="selectedProviderSet.has(row.provider)"
                 :disabled="!row.checkable"
                 :aria-label="`选择 ${row.label}`"
                 @update:checked="(checked: boolean) => toggleSelected(row.provider, checked)"

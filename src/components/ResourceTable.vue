@@ -11,6 +11,7 @@ import {
   PROVIDER_COLOR,
   PROVIDER_LABEL,
   QUALITY_LABEL,
+  safeHref,
 } from '@/utils/display'
 
 const props = defineProps<{
@@ -202,9 +203,17 @@ function copyAllValid() {
 
           <div class="res-main">
             <n-space :size="8" align="center" :wrap="true">
-              <n-button text tag="a" :href="r.url" target="_blank" rel="noopener noreferrer">
+              <n-button
+                v-if="safeHref(r.url)"
+                text
+                tag="a"
+                :href="safeHref(r.url)"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
                 打开
               </n-button>
+              <n-button v-else text disabled>打开</n-button>
               <n-button text type="primary" @click="copyWithPasscode(r)">
                 {{ r.passcode ? '复制链接+码' : '复制链接' }}
               </n-button>

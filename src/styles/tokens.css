@@ -152,7 +152,7 @@ body {
 }
 
 @media (pointer: coarse) {
-  .n-button {
+  .n-button:not(.n-button--text-type):not(.n-button--tiny-type) {
     min-width: 44px;
     min-height: 44px;
   }

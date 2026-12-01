@@ -56,7 +56,15 @@ export function createServer(opts = {}) {
     }
 
     if (url.pathname === WEB_PREFIX || url.pathname.startsWith(`${WEB_PREFIX}/`)) {
-      staticHandler(req, res)
+      Promise.resolve(staticHandler(req, res)).catch((err) => {
+        console.error('静态文件处理异常：', err)
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+          res.end('Internal Server Error')
+        } else if (!res.destroyed) {
+          res.destroy()
+        }
+      })
       return
     }
 

@@ -41,23 +41,38 @@ const USAGE = `用法：funflix-web <命令> [选项]
 
 function parseOptionArgs(argv) {
   const opts = {}
+  const nextVal = (flag, idx) => {
+    if (idx + 1 >= argv.length) throw new Error(`参数 ${flag} 缺少取值`)
+    return argv[idx + 1]
+  }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     switch (arg) {
       case '--config':
-        opts.config = argv[++i]
+        opts.config = nextVal(arg, i)
+        i += 1
         break
       case '--host':
-        opts.host = argv[++i]
+        opts.host = nextVal(arg, i)
+        i += 1
         break
-      case '--port':
-        opts.port = Number(argv[++i])
+      case '--port': {
+        const raw = nextVal(arg, i)
+        i += 1
+        const port = Number(raw)
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error(`--port 必须是 1-65535 的整数，收到：${raw}`)
+        }
+        opts.port = port
         break
+      }
       case '--backend':
-        opts.backendBaseUrl = argv[++i]
+        opts.backendBaseUrl = nextVal(arg, i)
+        i += 1
         break
       case '--static-dir':
-        opts.staticDir = argv[++i]
+        opts.staticDir = nextVal(arg, i)
+        i += 1
         break
       default:
         throw new Error(`未知参数：${arg}`)
@@ -98,13 +113,23 @@ function npmGlobal(args) {
 }
 
 async function runServerCommand(command, rest) {
-  const opts = resolveOpts(parseOptionArgs(rest))
-
   switch (command) {
-    case 'run':
-      await runServe(opts)
+    case 'run': {
+      const opts = resolveOpts(parseOptionArgs(rest))
+      const server = await runServe(opts)
+      let shuttingDown = false
+      const shutdown = () => {
+        if (shuttingDown) return
+        shuttingDown = true
+        server.close(() => process.exit(0))
+        setTimeout(() => process.exit(0), 5000).unref()
+      }
+      process.once('SIGTERM', shutdown)
+      process.once('SIGINT', shutdown)
       break
+    }
     case 'start': {
+      const opts = resolveOpts(parseOptionArgs(rest))
       const result = await start(opts)
       console.log(`已启动（PID ${result.pid}）：http://${result.host}:${result.port}/web`)
       console.log(`后端：${redactUrl(result.backendBaseUrl)}`)
@@ -117,6 +142,7 @@ async function runServerCommand(command, rest) {
       break
     }
     case 'restart': {
+      const opts = resolveOpts(parseOptionArgs(rest))
       const result = await restart(opts)
       console.log(`已重启（PID ${result.pid}）：http://${result.host}:${result.port}/web`)
       break
