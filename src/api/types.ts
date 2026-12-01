@@ -242,6 +242,10 @@ export interface Source {
   updated_at: string
 }
 
+export interface SourcePage extends Page<Source> {
+  failing_count?: number
+}
+
 export interface CollectReport {
   source_id: string
   ok: boolean

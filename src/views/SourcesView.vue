@@ -31,26 +31,26 @@ const enabledOptions: { label: string; value: 'true' | 'false' }[] = [
 ]
 const SOURCE_TYPE_OPTIONS = toOptions(SOURCE_TYPE_LABEL)
 
-const PAGE_FETCH_SIZE = 200
-const allSources = ref<Source[]>([])
-const failingCount = computed(
-  () => allSources.value.filter((source) => source.consecutive_failures > 0).length,
-)
-const filteredSources = computed(() =>
-  failingOnly.value
-    ? allSources.value.filter((source) => source.consecutive_failures > 0)
-    : allSources.value,
-)
-const total = computed(() => filteredSources.value.length)
+const sources = ref<Source[]>([])
+const total = ref(0)
+const failingCount = ref(0)
 const page = ref(1)
 const size = ref(20)
 const loading = ref(false)
 const error = ref<string | null>(null)
 
+const SERVER_SORT_KEYS = new Set<string>([
+  'source_type',
+  'identifier',
+  'total_collected',
+  'last_fetched_at',
+  'enabled',
+])
+
 let refreshToken = 0
 let refreshController: AbortController | null = null
 
-async function refresh(): Promise<void> {
+async function refresh(forceRefresh = false): Promise<void> {
   const token = ++refreshToken
   refreshController?.abort()
   const controller = new AbortController()
@@ -58,31 +58,32 @@ async function refresh(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const collected: Source[] = []
-    let p = 1
-    for (;;) {
-      const data = await api.listSources(
-        {
-          source_type: sourceType.value,
-          enabled: enabledFilter.value === null ? null : enabledFilter.value === 'true',
-          page: p,
-          size: PAGE_FETCH_SIZE,
-        },
-        controller.signal,
-      )
-      if (token !== refreshToken) return
-      collected.push(...data.items)
-      if (data.items.length === 0 || collected.length >= data.total) break
-      p += 1
-    }
+    const serverSort =
+      sortKey.value && SERVER_SORT_KEYS.has(sortKey.value) ? sortKey.value : 'latest'
+    const data = await api.listSources(
+      {
+        source_type: sourceType.value,
+        enabled: enabledFilter.value === null ? null : enabledFilter.value === 'true',
+        failing_only: failingOnly.value ? true : undefined,
+        sort: serverSort,
+        order: sortKey.value && SERVER_SORT_KEYS.has(sortKey.value) ? sortOrder.value : 'desc',
+        refresh: forceRefresh ? true : undefined,
+        page: page.value,
+        size: size.value,
+      },
+      controller.signal,
+    )
     if (token !== refreshToken) return
-    allSources.value = collected
-    const currentIds = new Set(collected.map((source) => source.id))
+    sources.value = data.items
+    total.value = data.total
+    failingCount.value =
+      data.failing_count ?? data.items.filter((source) => source.consecutive_failures > 0).length
+    const currentIds = new Set(data.items.map((source) => source.id))
     selectedIds.value = selectedIds.value.filter((id) => currentIds.has(id))
   } catch (e) {
     if (token !== refreshToken || (e instanceof DOMException && e.name === 'AbortError')) return
     error.value = e instanceof Error ? e.message : String(e)
-    allSources.value = []
+    sources.value = []
   } finally {
     if (token === refreshToken) loading.value = false
   }
@@ -91,11 +92,13 @@ async function refresh(): Promise<void> {
 let refreshDebounce: ReturnType<typeof setTimeout> | undefined
 function scheduleRefresh() {
   clearTimeout(refreshDebounce)
-  refreshDebounce = setTimeout(() => void refresh(), 350)
+  refreshDebounce = setTimeout(() => void refresh(true), 350)
 }
 
 function goto(next: number): void {
   page.value = next
+  selectedIds.value = []
+  void refresh()
 }
 
 function reload(): void {
@@ -107,15 +110,19 @@ function reload(): void {
 function setSize(next: number): void {
   size.value = next
   page.value = 1
+  selectedIds.value = []
+  void refresh()
 }
 
 watch([sourceType, enabledFilter], reload)
 watch(failingOnly, (only) => {
   page.value = 1
+  selectedIds.value = []
   const nextQuery = { ...route.query }
   if (only) nextQuery.failing = '1'
   else delete nextQuery.failing
   void router.replace({ query: nextQuery })
+  void refresh()
 })
 watch(
   () => route.query.failing,
@@ -174,14 +181,18 @@ function toggleSort(key: SortKey) {
     sortKey.value = key
     sortOrder.value = 'asc'
   }
-  page.value = 1
+  if (SERVER_SORT_KEYS.has(key)) {
+    page.value = 1
+    selectedIds.value = []
+    void refresh()
+  }
 }
 
-const sortedItems = computed(() => {
-  if (sortKey.value === null) return filteredSources.value
+const pagedItems = computed(() => {
+  if (sortKey.value === null || SERVER_SORT_KEYS.has(sortKey.value)) return sources.value
   const accessor = SORT_ACCESSOR[sortKey.value]
   const dir = sortOrder.value === 'asc' ? 1 : -1
-  return [...filteredSources.value].sort((a, b) => {
+  return [...sources.value].sort((a, b) => {
     const av = accessor(a)
     const bv = accessor(b)
     if (av < bv) return -dir
@@ -190,21 +201,19 @@ const sortedItems = computed(() => {
   })
 })
 
-const pagedItems = computed(() => {
-  const start = (page.value - 1) * size.value
-  return sortedItems.value.slice(start, start + size.value)
-})
-
 // 删除或筛选导致总页数收缩时，自动回退到最后一页，避免停在空白页
 watch([total, size], () => {
   const maxPage = Math.max(1, Math.ceil(total.value / size.value))
-  if (page.value > maxPage) page.value = maxPage
+  if (page.value > maxPage) {
+    page.value = maxPage
+    void refresh()
+  }
 })
 
 const selectedIds = ref<string[]>([])
 const selectedIdSet = computed(() => new Set(selectedIds.value))
 const selectedSources = computed(() =>
-  allSources.value.filter((source) => selectedIdSet.value.has(source.id)),
+  sources.value.filter((source) => selectedIdSet.value.has(source.id)),
 )
 const allSelected = computed(
   () =>
@@ -358,7 +367,7 @@ async function saveEdit() {
       cursor_message_id: editCursor.value.trim() || null,
     }
     const updated = await api.updateSource(source.id, payload)
-    allSources.value = allSources.value.map((item) => (item.id === updated.id ? updated : item))
+    sources.value = sources.value.map((item) => (item.id === updated.id ? updated : item))
     message.success('采集源配置已更新')
     showEdit.value = false
   } catch (e) {
@@ -446,7 +455,11 @@ function onRowMenuSelect(key: string, source: Source) {
 function queueRemove(source: Source): boolean {
   return enqueueSourceOp(source, 'delete', '删除', async () => {
     await api.deleteSource(source.id)
-    allSources.value = allSources.value.filter((item) => item.id !== source.id)
+    sources.value = sources.value.filter((item) => item.id !== source.id)
+    total.value = Math.max(0, total.value - 1)
+    if (source.consecutive_failures > 0) {
+      failingCount.value = Math.max(0, failingCount.value - 1)
+    }
     selectedIds.value = selectedIds.value.filter((id) => id !== source.id)
     return undefined
   })
@@ -537,7 +550,7 @@ onUnmounted(() => {
         <n-h2 class="title">采集源</n-h2>
       </n-space>
       <n-space>
-        <n-button size="small" :loading="loading" @click="refresh()">
+        <n-button size="small" :loading="loading" @click="refresh(true)">
           <template #icon><n-icon><RefreshOutline /></n-icon></template>
           刷新
         </n-button>
@@ -603,7 +616,7 @@ onUnmounted(() => {
 
     <n-spin :show="loading" class="table-scroll">
       <n-empty
-        v-if="!loading && filteredSources.length === 0"
+        v-if="!loading && pagedItems.length === 0"
         :description="failingOnly ? '当前筛选下没有异常采集源' : '还没有采集源'"
         class="empty"
       >

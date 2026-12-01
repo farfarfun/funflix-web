@@ -18,6 +18,7 @@ import type {
   Resource,
   ResourceDetail,
   Source,
+  SourcePage,
   User,
   WorkDetail,
   WorkSort,
@@ -205,7 +206,7 @@ export const api = {
 
   // --- 采集源 ---
   listSources: (params?: Params, signal?: AbortSignal) =>
-    request<Page<Source>>('/sources', { params, signal }),
+    request<SourcePage>('/sources', { params, signal }),
   supportedSourceTypes: () =>
     cachedStatic('supportedSourceTypes', () => request<string[]>('/sources/supported')),
   createSource: (payload: Record<string, unknown>) =>
