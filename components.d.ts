@@ -65,5 +65,6 @@ declare module 'vue' {
     ResourceTable: typeof import('./src/components/ResourceTable.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    TrendChart: typeof import('./src/components/TrendChart.vue')['default']
   }
 }
